@@ -295,7 +295,7 @@ pub(crate) fn load(kernel: &mut OcctKernel, path: &Path, depth: usize) -> Result
         }
         DocumentKind::Assembly => {
             let file = load_assembly(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+            let dir = folder(path);
             let mut children = BTreeMap::new();
             for c in &file.assembly.components {
                 let file = oxyde_assembly::paths::absolute(&c.path, Some(&dir));
@@ -498,6 +498,13 @@ pub(crate) fn component_in(
     }
 }
 
+/// The folder of the assembly at `path`, absolute: a stored component path may climb out
+/// of it with `..`, which a relative folder (a file opened by its bare name) cannot follow.
+pub(crate) fn folder(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    path.parent().map(Path::to_path_buf).unwrap_or_default()
+}
+
 /// The component path as an assembly in `dir` stores it: relative to that folder, with `/`
 /// separators and `..` for a part beside or above the folder, as the application writes it
 /// (`oxyde_assembly::paths`), so the assembly and its parts can be moved together. The path
@@ -587,5 +594,15 @@ mod tests {
             std::fs::canonicalize(&above).unwrap()
         );
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An assembly opened by its bare file name still has a folder `..` can leave.
+    #[test]
+    fn the_folder_of_a_bare_file_name_is_absolute() {
+        let dir = folder(Path::new("lamp.oxyasm"));
+        assert!(dir.is_absolute());
+        assert_eq!(dir, std::env::current_dir().unwrap());
+        let above = oxyde_assembly::paths::absolute("../heatsink.oxyprt", Some(&dir));
+        assert_eq!(above.parent(), dir.parent());
     }
 }

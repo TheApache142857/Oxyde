@@ -1843,15 +1843,21 @@ mod tests {
         }
         let end = out["report"][0]["mean"].as_f64().unwrap();
         assert!((end - bar_theory(200.0)).abs() < 0.8, "{out}");
-        // What comes in at the held end goes out through the film.
+        // The film takes out what theory says for the cooled face as meshed (the lattice
+        // mesher bevels its edges, and the tool says what area is left), integrated over its
+        // facets. What comes in at the held end is only estimated, from the gradients of the
+        // elements on it: within 15 % on this mesh.
         let heat = &out["heat"];
-        let (heat_in, balance) = (
-            heat["in"].as_f64().unwrap(),
-            heat["balance"].as_f64().unwrap(),
+        let (heat_in, heat_out) = (heat["in"].as_f64().unwrap(), heat["out"].as_f64().unwrap());
+        let film = out["loads"][1]["area"].as_f64().unwrap() * 1e-6;
+        assert!((320e-6..=400e-6).contains(&film), "{out}");
+        let power = 80.0 / (0.2 / (167.0 * 4e-4) + 1.0 / (50.0 * film));
+        assert!((heat_out - power).abs() < 0.03 * power, "{out}");
+        assert!((heat_in - power).abs() < 0.15 * power, "{out}");
+        assert!(
+            heat["note"].as_str().unwrap().contains("estimated"),
+            "{out}"
         );
-        let power = 80.0 / (0.2 / (167.0 * 4e-4) + 1.0 / (50.0 * 4e-4));
-        assert!((heat_in - power).abs() < 0.03 * power, "{out}");
-        assert!(balance.abs() < 0.03 * power, "{out}");
     }
 
     #[test]
@@ -1905,19 +1911,23 @@ mod tests {
         let heat = &out["heat"];
         assert!((heat["in"].as_f64().unwrap() - 10.0).abs() < 1e-9, "{out}");
         assert!(heat["balance"].as_f64().unwrap().abs() < 0.1, "{out}");
-        // The film holds the far end at 20 + P / hA, the bar adds P L / kA up to the
-        // heated end.
-        let cold = 20.0 + 10.0 / (200.0 * 4e-4);
-        let hot = cold + 10.0 * 0.2 / (167.0 * 4e-4);
+        // The film holds the far end at 20 + P / hA, with A the cooled face as meshed (the
+        // lattice mesher bevels its edges, and the tool says what area is left); the bar
+        // adds P L / kA up to the heated end, a little more through the bevelled section.
+        let film = out["loads"][1]["area"].as_f64().unwrap() * 1e-6;
+        assert!((320e-6..=400e-6).contains(&film), "{out}");
+        let cold = 20.0 + 10.0 / (200.0 * film);
+        let rise = 10.0 * 0.2 / (167.0 * 4e-4);
         let max = out["temperature"]["max"]["celsius"].as_f64().unwrap();
         let min = out["temperature"]["min"]["celsius"].as_f64().unwrap();
         assert!(
-            (max - hot).abs() < 0.03 * (hot - 20.0),
-            "{max} for {hot}: {out}"
-        );
-        assert!(
             (min - cold).abs() < 0.03 * (cold - 20.0),
             "{min} for {cold}: {out}"
+        );
+        assert!(
+            (max - min - rise).abs() < 0.08 * rise,
+            "{} along the bar for {rise}: {out}",
+            max - min
         );
         assert_eq!(out["temperature"]["max"]["on"], "Block<1>", "{out}");
 

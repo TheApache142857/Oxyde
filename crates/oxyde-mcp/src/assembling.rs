@@ -1,7 +1,7 @@
 //! The assembly tools: components inserted, placed and mated, and the assembly saved.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use oxyde_assembly::{ComponentId, MateKind, MateRef, Placement};
 use oxyde_format::{AssemblyFile, document_kind, load_assembly, save_assembly as write_assembly};
@@ -36,7 +36,7 @@ pub(crate) fn new_assembly(session: &mut Session, args: &Value) -> Result<ToolOu
         .map(str::to_owned)
         .or_else(|| path.file_stem().map(|s| s.to_string_lossy().into_owned()))
         .unwrap_or_default();
-    let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let dir = assembly::folder(&path);
     set_assembly(
         session,
         AssemblyDoc {
@@ -54,7 +54,7 @@ pub(crate) fn new_assembly(session: &mut Session, args: &Value) -> Result<ToolOu
 pub(crate) fn open_assembly(session: &mut Session, args: &Value) -> Result<ToolOutput> {
     let path = args::path(args, "path")?;
     let file = load_assembly(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+    let dir = assembly::folder(&path);
     let failures = set_assembly(
         session,
         AssemblyDoc {
