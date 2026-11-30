@@ -463,7 +463,10 @@ pub(crate) fn mate_ref(doc: &AssemblyDoc, kernel: &OcctKernel, value: &Value) ->
 }
 
 /// A component of `assembly` by id or name ("PSU body<1>", or "PSU body" when unique).
-fn component_in(assembly: &oxyde_assembly::Assembly, value: &Value) -> Result<ComponentId> {
+pub(crate) fn component_in(
+    assembly: &oxyde_assembly::Assembly,
+    value: &Value,
+) -> Result<ComponentId> {
     if let Some(n) = value.as_u64() {
         return assembly
             .components

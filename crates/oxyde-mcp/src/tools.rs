@@ -1,6 +1,6 @@
 //! The tools: their names, descriptions and input schemas (what `tools/list` answers), and
 //! the dispatch of a call to the code that does it ([`crate::modelling`],
-//! [`crate::looking`], [`crate::assembling`]).
+//! [`crate::looking`], [`crate::assembling`], [`crate::simulating`]).
 
 use std::path::PathBuf;
 use std::sync::OnceLock;
@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use crate::args::Set;
 use crate::args::{self, Result};
 use crate::session::{Session, body_summary, status_report};
-use crate::{assembling, looking, modelling};
+use crate::{assembling, looking, modelling, simulating};
 
 /// What a tool returns: text (JSON, mostly) and pictures.
 #[derive(Debug, Clone, Default)]
@@ -558,6 +558,42 @@ pub fn list() -> Vec<Value> {
             &[],
         ),
         tool(
+            "thermal_study",
+            "Runs a steady-state thermal study of the open assembly (or the part) with the Simulation \
+            tab's engine: meshes the solids, bonds the faces of different bodies found touching (they \
+            conduct perfectly), solves, and reports each body's lowest, mean and highest temperature, \
+            the heat every load puts in or takes out (W) with the balance, and the temperature at \
+            probes and over report faces. Faces with no load are insulated; a study needs a \
+            temperature, a convection or a radiation somewhere. Hidden components are left out.",
+            json!({
+                "target": json!({ "type": "string", "enum": ["part", "assembly"],
+                    "description": "Default: the assembly when one is open, else the part." }),
+                "name": string("The study's name (default \"Thermal 1\")."),
+                "loads": any("[{\"type\", \"faces\", values, \"name\"?}]: \"temperature\" (\"temperature\", \u{b0}C: faces held \
+                    at it), \"heat_power\" (\"power\", W in all, shared by area), \"heat_flux\" (\"flux\", W/m\u{b2}), \
+                    \"convection\" (\"coefficient\", W/(m\u{b2}\u{b7}K), and \"ambient\", \u{b0}C), \"radiation\" (\"emissivity\" 0 to 1, and \
+                    \"ambient\"), \"internal_heat\" (\"power\", W made inside the bodies the faces belong to). \
+                    \"faces\": in a part a face selector; in an assembly a list of {\"component\": name or id, \
+                    \"face\": selector in the part's own coordinates, \"path\": [components inside a \
+                    sub-assembly]}."),
+                "mesh": any("{\"mesher\": \"netgen\" (default; the lattice mesher when Netgen is missing or fails) | \
+                    \"lattice\", \"quality\": \"high\" (ten-node, default) | \"draft\" (four-node), \"element_size\": mm, or \
+                    \"density\": 0 coarse to 1 fine (default 0.5)}. A mesh over 600 000 nodes is refused."),
+                "contact_tolerance": number("mm: faces of different bodies closer than this are bonded (default 0.1)."),
+                "thermal_materials": any("{name: {\"conductivity\": W/(m\u{b7}K), \"specific_heat\"?, \"expansion\"?}}: values this \
+                    study uses instead of the materials' own; name is a material, or a component (\"part\" \
+                    for the open part) whose material group is meant."),
+                "probes": any("[{\"name\", \"point\": [x, y, z]}]: the temperature at the nearest mesh node."),
+                "report": any("[{\"name\", \"faces\"}]: mean (by area), lowest and highest temperature over faces, \
+                    named as a load's."),
+                "save": boolean("Also write the study into <model>.oxysim next to the saved model (added, or in \
+                    place of the study of that name), for the Simulation tab to open and run."),
+                "image": boolean("A picture of the temperatures as colour bands."),
+                "views": views.clone(), "size": size.clone(), "out": out.clone(),
+            }),
+            &["loads"],
+        ),
+        tool(
             "export",
             "Writes the part (or the assembly's visible parts) as STEP, STL, OBJ, 3MF or glTF.",
             json!({ "target": json!({ "type": "string", "enum": ["part", "assembly"] }), "out": string("The file; the extension picks the format.") }),
@@ -753,6 +789,7 @@ fn dispatch(session: &mut Session, name: &str, args: &Value) -> Result<ToolOutpu
         "remove_component" => assembling::remove_component(session, args),
         "add_mate" => assembling::add_mate(session, args),
         "assembly_info" => assembling::assembly_info(session),
+        "thermal_study" => simulating::thermal_study(session, args),
         "export" => looking::export(session, args),
         other => Err(format!("unknown tool \"{other}\"")),
     }

@@ -4,7 +4,7 @@
 //!
 //! The server holds a session: one part being modelled, optionally a *reference* (an
 //! existing part or STEP file to reproduce, read-only), and optionally an assembly. Its
-//! tools, listed by `tools/list` with their JSON schemas (see [`tools`]), fall in five
+//! tools, listed by `tools/list` with their JSON schemas (see [`tools`]), fall in six
 //! groups:
 //!
 //! - **documents**: new, open and save parts and assemblies;
@@ -17,7 +17,10 @@
 //!   recognised and grouped into patterns, measures;
 //! - **comparison**: the part against the reference, by exact booleans (common volume,
 //!   material too much and too little), and pictures of both overlaid;
-//! - **assemblies**: components placed or mated, and pictures of the whole.
+//! - **assemblies**: components placed or mated, and pictures of the whole;
+//! - **simulation**: a steady-state thermal study of the part or the assembly, solved by
+//!   the Simulation tab's engine (`oxyde_sim`) and read as numbers: temperatures per body,
+//!   the heat each load carries, probes, optionally saved as a study the tab opens.
 //!
 //! Every change is rebuilt at once through the same engine as the application
 //! ([`oxyde_model::Part::rebuild`] with an [`oxyde_occt::OcctKernel`]), and a tool reports
@@ -61,6 +64,7 @@ mod modelling;
 mod picture;
 mod select;
 mod session;
+mod simulating;
 mod sketch;
 mod stdio;
 pub mod tools;
