@@ -20,7 +20,9 @@
 //! - **assemblies**: components placed or mated, and pictures of the whole;
 //! - **simulation**: a steady-state thermal study of the part or the assembly, solved by
 //!   the Simulation tab's engine (`oxyde_sim`) and read as numbers: temperatures per body,
-//!   the heat each load carries, probes, optionally saved as a study the tab opens.
+//!   the heat each load carries, probes, optionally saved as a study the tab opens; and a
+//!   cooling study, a flow round the model that carries its heat away, solved by OpenFOAM
+//!   through `oxyde_flow`, read as temperatures and as the film each set of faces gets.
 //!
 //! Every change is rebuilt at once through the same engine as the application
 //! ([`oxyde_model::Part::rebuild`] with an [`oxyde_occt::OcctKernel`]), and a tool reports

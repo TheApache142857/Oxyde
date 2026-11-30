@@ -13,6 +13,9 @@
 //!
 //! With `"save": true` the study is also written into the model's `.oxysim`, its faces as
 //! persistent names, where the Simulation tab finds it ready to run again.
+//!
+//! [`cooling`] holds the `cooling_study` tool, which gathers the model the same way and
+//! lets a flow carry its heat away.
 
 use std::borrow::Cow;
 use std::collections::BTreeMap;
@@ -51,6 +54,10 @@ use crate::picture::{self, Layer};
 use crate::select::{Kind, Scope};
 use crate::session::{PartDoc, Session};
 use crate::tools::ToolOutput;
+
+mod cooling;
+
+pub(crate) use cooling::cooling_study;
 
 /// A mesh with more nodes than this is refused: about 10 GB with ten-node elements, which
 /// a session that shares the machine should not take.
@@ -179,7 +186,9 @@ impl Source {
     }
 }
 
-pub(crate) fn thermal_study(session: &mut Session, args: &Value) -> Result<ToolOutput> {
+/// Whether a study tool works on the assembly (the default when one is open) or the part,
+/// with the assembly's parts loaded; a study is not saved from the Oxyde window.
+fn study_target(session: &mut Session, args: &Value) -> Result<bool> {
     let on_assembly = match args::opt_str(args, "target")? {
         None => session.assembly.is_some(),
         Some("assembly") => true,
@@ -202,6 +211,11 @@ pub(crate) fn thermal_study(session: &mut Session, args: &Value) -> Result<ToolO
             ));
         }
     }
+    Ok(on_assembly)
+}
+
+pub(crate) fn thermal_study(session: &mut Session, args: &Value) -> Result<ToolOutput> {
+    let on_assembly = study_target(session, args)?;
     let (out, png) = {
         let Session {
             kernel,
@@ -1672,6 +1686,81 @@ fn save_study(
     tolerance: f64,
     overrides: &BTreeMap<String, Thermal>,
 ) -> Result<PathBuf> {
+    let study_faces = |labels: &[u32]| study_faces(model, labels);
+    let mut study = FileStudy::of_type(name, StudyType::Thermal);
+    study.mesh = *settings;
+    study.thermal_materials = overrides.clone();
+    study.loads = file_loads(model, loads)?;
+    let mut number = 0;
+    for candidate in candidates {
+        let contact_name = loop {
+            number += 1;
+            let candidate_name = format!("Contact-{number}");
+            if !loads.iter().any(|l| l.name == candidate_name) {
+                break candidate_name;
+            }
+        };
+        study.contacts.push(FileContact {
+            name: contact_name,
+            kind: FileContactKind::Bonded,
+            a: study_faces(&[candidate.a_label])?,
+            b: study_faces(&[candidate.b_label])?,
+            offset: 0.0,
+            detection: ContactDetection::Automatic {
+                tolerance: tolerance.max(1e-6),
+            },
+            suppressed: false,
+        });
+    }
+    put_study(model, study)
+}
+
+/// The faces of `labels` as a study document names them.
+fn study_faces(model: &Model<'_>, labels: &[u32]) -> Result<Vec<StudyFace>> {
+    labels.iter().map(|&l| model.study_face(l)).collect()
+}
+
+/// The loads as a study document keeps them.
+fn file_loads(model: &Model<'_>, loads: &[ParsedLoad]) -> Result<Vec<FileLoad>> {
+    loads
+        .iter()
+        .map(|load| {
+            let faces = study_faces(model, &load.labels)?;
+            Ok(FileLoad {
+                name: load.name.clone(),
+                kind: match load.kind {
+                    LoadSort::Temperature { celsius } => {
+                        FileLoadKind::Temperature { faces, celsius }
+                    }
+                    LoadSort::HeatPower { watts } => FileLoadKind::HeatPower { faces, watts },
+                    LoadSort::HeatFlux { flux } => FileLoadKind::HeatFlux { faces, flux },
+                    LoadSort::Convection {
+                        coefficient,
+                        ambient,
+                    } => FileLoadKind::Convection {
+                        faces,
+                        coefficient,
+                        ambient,
+                    },
+                    LoadSort::Radiation {
+                        emissivity,
+                        ambient,
+                    } => FileLoadKind::Radiation {
+                        faces,
+                        emissivity,
+                        ambient,
+                    },
+                    LoadSort::InternalHeat { watts } => FileLoadKind::InternalHeat { faces, watts },
+                },
+                suppressed: false,
+            })
+        })
+        .collect()
+}
+
+/// Puts `study` into the model's `.oxysim`, next to the model: added, or in place of the
+/// study of the same name; the document is made when the model has none yet.
+fn put_study(model: &Model<'_>, study: FileStudy) -> Result<PathBuf> {
     let path = model_file(model)?;
     let kind = if model.assembly {
         ModelKind::Assembly
@@ -1699,63 +1788,7 @@ fn save_study(
             document_id: model.document_id.clone(),
         })
     };
-    let study_faces = |labels: &[u32]| -> Result<Vec<StudyFace>> {
-        labels.iter().map(|&l| model.study_face(l)).collect()
-    };
-    let mut study = FileStudy::of_type(name, StudyType::Thermal);
-    study.mesh = *settings;
-    study.thermal_materials = overrides.clone();
-    for load in loads {
-        let faces = study_faces(&load.labels)?;
-        study.loads.push(FileLoad {
-            name: load.name.clone(),
-            kind: match load.kind {
-                LoadSort::Temperature { celsius } => FileLoadKind::Temperature { faces, celsius },
-                LoadSort::HeatPower { watts } => FileLoadKind::HeatPower { faces, watts },
-                LoadSort::HeatFlux { flux } => FileLoadKind::HeatFlux { faces, flux },
-                LoadSort::Convection {
-                    coefficient,
-                    ambient,
-                } => FileLoadKind::Convection {
-                    faces,
-                    coefficient,
-                    ambient,
-                },
-                LoadSort::Radiation {
-                    emissivity,
-                    ambient,
-                } => FileLoadKind::Radiation {
-                    faces,
-                    emissivity,
-                    ambient,
-                },
-                LoadSort::InternalHeat { watts } => FileLoadKind::InternalHeat { faces, watts },
-            },
-            suppressed: false,
-        });
-    }
-    let mut number = 0;
-    for candidate in candidates {
-        let contact_name = loop {
-            number += 1;
-            let candidate_name = format!("Contact-{number}");
-            if !loads.iter().any(|l| l.name == candidate_name) {
-                break candidate_name;
-            }
-        };
-        study.contacts.push(FileContact {
-            name: contact_name,
-            kind: FileContactKind::Bonded,
-            a: study_faces(&[candidate.a_label])?,
-            b: study_faces(&[candidate.b_label])?,
-            offset: 0.0,
-            detection: ContactDetection::Automatic {
-                tolerance: tolerance.max(1e-6),
-            },
-            suppressed: false,
-        });
-    }
-    match file.studies.iter_mut().find(|s| s.name == name) {
+    match file.studies.iter_mut().find(|s| s.name == study.name) {
         Some(existing) => *existing = study,
         None => file.studies.push(study),
     }
