@@ -680,6 +680,15 @@ fn run(
         }
     });
     let (meshing, solving) = watch.seconds();
+    if oxyde_flow::run::edges_not_snapped(&dir) {
+        out.set(
+            "mesh_note",
+            json!(
+                "OpenFOAM's snapping to sharp edges failed: the mesh was made again without \
+                 it, and rounds the model's edges off by about a cell"
+            ),
+        );
+    }
     let report = match ran {
         Ok(report) => report,
         Err(RunError::Cancelled) if only == Only::Mesh => {
