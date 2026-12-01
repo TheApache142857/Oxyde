@@ -2563,7 +2563,8 @@ impl OxydeApp {
         } else {
             self.grabbing = None;
         }
-        if let Some(pick) = output.clicked {
+        let probed = self.simulation_probe_click(&output);
+        if let Some(pick) = output.clicked.filter(|_| !probed) {
             let position = output.response.interact_pointer_pos();
             let takes = crate::app::Takes {
                 planes: self.mate_dialog.is_some(),

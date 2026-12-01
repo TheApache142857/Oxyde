@@ -70,6 +70,18 @@ impl OxydeApp {
                 ui.close_menu();
                 self.export_iges();
             }
+            if ui
+                .button("SolidCraft design…")
+                .on_hover_text(
+                    "A design SolidCraft opens as its own: the exact solids, with their \
+                     colours, as an Import feature of its timeline. Built with the solidcore \
+                     kernel, they are written by solidcore itself",
+                )
+                .clicked()
+            {
+                ui.close_menu();
+                self.export_solidcraft();
+            }
             ui.separator();
             for (format, hint) in [
                 (MeshFormat::Stl, "A mesh for 3D printing, with a preview"),
@@ -218,6 +230,57 @@ impl OxydeApp {
         self.release_temporary(&shapes);
         self.status = match result {
             Ok(()) => format!("Exported {}", path.display()),
+            Err(e) => format!("Export failed: {e}"),
+        };
+    }
+
+    /// File › Export › SolidCraft design: the solids (an assembly's visible parts, placed)
+    /// as a SolidCraft design whose timeline is one Import feature holding their STEP
+    /// (`oxyde_format::solidcraft`), as SolidCraft keeps a file it imported.
+    pub(crate) fn export_solidcraft(&mut self) {
+        let shapes = match self.export_shapes() {
+            Ok(s) => s,
+            Err(message) => {
+                self.status = message;
+                return;
+            }
+        };
+        let Some(path) =
+            self.ask_export_path("SolidCraft design", &[oxyde_format::solidcraft::EXTENSION])
+        else {
+            self.release_temporary(&shapes);
+            return;
+        };
+        let name = path
+            .file_stem()
+            .map_or_else(|| "Part".to_owned(), |s| s.to_string_lossy().into_owned());
+        // The STEP, written beside the design and read back into it.
+        let step_path = path.with_extension("sc-export.step");
+        let written = self
+            .kernel
+            .export_step(
+                &shapes.shapes,
+                &shapes.colors,
+                &shapes.materials,
+                &step_path,
+            )
+            .map_err(|e| e.to_string());
+        self.release_temporary(&shapes);
+        let step =
+            written.and_then(|()| std::fs::read_to_string(&step_path).map_err(|e| e.to_string()));
+        std::fs::remove_file(&step_path).ok();
+        let file = format!("{name}.step");
+        let result = step.and_then(|step| {
+            oxyde_format::solidcraft::Design {
+                name: &name,
+                file: &file,
+                step: &step,
+            }
+            .save(&path)
+            .map_err(|e| e.to_string())
+        });
+        self.status = match result {
+            Ok(()) => format!("Exported {} for SolidCraft", path.display()),
             Err(e) => format!("Export failed: {e}"),
         };
     }

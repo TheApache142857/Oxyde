@@ -59,11 +59,13 @@ mod assembling;
 mod assembly;
 mod assembly_equations;
 mod font;
+mod forming;
 mod geometry;
 mod inspect;
 mod looking;
 mod modelling;
 mod picture;
+mod review;
 mod select;
 mod session;
 mod simulating;
@@ -98,7 +100,15 @@ mid-plane extrusions, mirrors and patterns where the part is symmetric or repeti
 edges are picked with selectors (near a point, by normal, radius, box, the feature that made \
 them) and kept by persistent name. To reproduce an existing part, open it with open_reference \
 (optionally moved so it is centred), read it with section, faces and edges, and check your part \
-against it with compare and render. Save often; every tool reports features that failed.";
+against it with compare and render. Save often; every tool reports features that failed. \
+Make models a person can use and edit, without shortcuts: a part is one solid, centred on (or \
+starting at) the origin along each axis, its first sketch on a standard plane and tied to the \
+origin, every sketch fully defined, its features dimensioned rather than imported or written by \
+hand. An assembly has its base part fixed at the origin and every other part placed by mates to \
+the faces, axes and planes it sits on (coincident, concentric, distance), never fixed in place, \
+nothing left free that should not move, and no part inside another. Call review before saving: \
+save_part and save_assembly refuse to save past an error it finds unless it is accepted with a \
+reason.";
 
 /// Runs the server with the command line `args` (the program name first): stdio MCP by
 /// default, `--batch <file>` for a file of tool calls, `--tools` to print the tool list.

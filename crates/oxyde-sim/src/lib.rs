@@ -25,7 +25,8 @@
 //! - [`check`] checks the part made of a generative outcome (`oxyde_generative`) on its own
 //!   tetrahedral mesh, each load case solved by the static solver.
 //! - [`plot`] turns a result into colour bands on the displaced boundary, for the
-//!   viewport.
+//!   viewport; [`section`] cuts a plot open by a plane, its inside in the same colours, and
+//!   reads it at a point picked on it (a probe).
 //! - `fieldcraft` (with the `fieldcraft` feature) fills the same surfaces with FieldCraft's
 //!   tetrahedral mesher.
 //!
@@ -67,6 +68,7 @@ pub mod mesh;
 pub mod mesher;
 pub mod modal;
 pub mod plot;
+pub mod section;
 pub mod solve;
 pub mod thermal;
 pub mod topology;
@@ -78,6 +80,7 @@ pub use mesh::{Facet, TetMesh};
 pub use mesher::{MeshError, MeshOptions, MeshReport, mesh_solids};
 pub use modal::{FrequencyResults, FrequencyStudy, MAX_MODES, Mode, solve_frequencies};
 pub use plot::{Band, Quantity, bands, mesh_edges, rainbow};
+pub use section::{Probe, SECTION_LABEL, Section, probe, section_bands, section_edges};
 pub use solve::{Results, SolveError, Study, Summary, ThermalStrain, solve, solve_thermal_stress};
 pub use thermal::{
     Frame, InternalHeat, KELVIN, ThermalError, ThermalLoad, ThermalLoadKind, ThermalMaterial,

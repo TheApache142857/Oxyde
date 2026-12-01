@@ -631,11 +631,13 @@ pub enum ExportFormat {
     /// material per appearance (the finish guessed from the material, as the Render tab
     /// does by default).
     Gltf,
+    /// A SolidCraft design: one Import feature holding the STEP (`oxyde_format::solidcraft`).
+    SolidCraft,
 }
 
 impl ExportFormat {
-    /// From the file's extension: `.step`/`.stp`, `.igs`/`.iges`, `.stl`, `.obj`, `.3mf`
-    /// or `.glb`.
+    /// From the file's extension: `.step`/`.stp`, `.igs`/`.iges`, `.stl`, `.obj`, `.3mf`,
+    /// `.glb` or `.sc` (a SolidCraft design).
     pub fn of(path: &Path) -> Result<Self> {
         match path
             .extension()
@@ -649,8 +651,10 @@ impl ExportFormat {
             Some("obj") => Ok(ExportFormat::Obj),
             Some("3mf") => Ok(ExportFormat::ThreeMf),
             Some("glb") => Ok(ExportFormat::Gltf),
+            Some("sc") => Ok(ExportFormat::SolidCraft),
             _ => Err(Error(format!(
-                "{}: the output must be a .step, .stp, .igs, .iges, .stl, .obj, .3mf or .glb file",
+                "{}: the output must be a .step, .stp, .igs, .iges, .stl, .obj, .3mf, .glb or .sc \
+                 file",
                 path.display()
             ))),
         }
@@ -671,18 +675,37 @@ pub fn export_rebuilt(rebuilt: &Rebuilt, out: &Path) -> Result<ExportFormat> {
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_else(|| "part".to_owned());
     let io_error = |e: std::io::Error| Error(format!("{}: {e}", out.display()));
+    let shapes = body.shapes();
+    let colors = rebuilt.part.step_colors(body);
+    // The part's material goes with every solid, as its name and density.
+    let material = rebuilt.part.material().map(|m| StepMaterial {
+        name: m.name.clone(),
+        description: m.category.clone(),
+        density: m.density,
+    });
+    let materials = vec![material; shapes.len()];
     match format {
         ExportFormat::Step => {
-            let shapes = body.shapes();
-            let colors = rebuilt.part.step_colors(body);
-            // The part's material goes with every solid, as its name and density.
-            let material = rebuilt.part.material().map(|m| StepMaterial {
-                name: m.name.clone(),
-                description: m.category.clone(),
-                density: m.density,
-            });
-            let materials = vec![material; shapes.len()];
             kernel.export_step(&shapes, &colors, &materials, out)?;
+        }
+        ExportFormat::SolidCraft => {
+            // The STEP, written beside the design and read back into it.
+            let step_path = out.with_extension("sc-export.step");
+            let written = kernel.export_step(&shapes, &colors, &materials, &step_path);
+            let step = written.map_err(Error::from).and_then(|()| {
+                std::fs::read_to_string(&step_path)
+                    .map_err(|e| Error(format!("{}: {e}", step_path.display())))
+            });
+            std::fs::remove_file(&step_path).ok();
+            let step = step?;
+            let file = format!("{name}.step");
+            oxyde_format::solidcraft::Design {
+                name: &name,
+                file: &file,
+                step: &step,
+            }
+            .save(out)
+            .map_err(io_error)?;
         }
         ExportFormat::Iges => {
             kernel.export_iges(&body.shapes(), out)?;
@@ -1020,8 +1043,8 @@ enum Command {
         tol: f64,
     },
     /// Rebuild a part and write its body as STEP (.step, .stp), IGES (.igs, .iges), binary
-    /// STL (.stl), OBJ (.obj), 3MF (.3mf) or glTF (.glb). Exit 1 if a feature failed (the
-    /// file is still written).
+    /// STL (.stl), OBJ (.obj), 3MF (.3mf), glTF (.glb) or a SolidCraft design (.sc). Exit 1
+    /// if a feature failed (the file is still written).
     Export {
         /// The .oxyprt file.
         part: PathBuf,

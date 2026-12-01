@@ -103,7 +103,7 @@ impl Key {
 }
 
 /// The boundary as triangles of nodes, each with its facet's label.
-fn boundary_triangles(mesh: &TetMesh) -> Vec<([u32; 3], u32)> {
+pub(crate) fn boundary_triangles(mesh: &TetMesh) -> Vec<([u32; 3], u32)> {
     let mut out = Vec::new();
     for f in &mesh.facets {
         let [a, b, c] = mesh.facet_corners(f);

@@ -106,7 +106,8 @@ what changed in each version is in the [changelog](CHANGELOG.md).
   shadows and glass, saved as PNG.
 - **Simulation tab:** static stress, frequency, thermal, transient thermal and thermal stress
   studies, with fixtures, loads and contacts between bodies, meshed into tetrahedra by Netgen;
-  stress, displacement, factor of safety and temperature drawn on the model, the natural
+  stress, displacement, factor of safety and temperature drawn on the model, cut open by a
+  section to see inside and read at points by probes, the mesh shown beside them, the natural
   frequencies listed with their mass participation and each mode's shape drawn. Topology
   studies: the stiffest shape that keeps a share of the part's mass, with regions to keep, a
   thinnest member, symmetry planes and a mould's pull direction, shown as a smooth surface and
@@ -132,7 +133,7 @@ what changed in each version is in the [changelog](CHANGELOG.md).
 - **Files and exchange:** `.oxyprt` parts and `.oxyasm` assemblies are ZIP archives of plain
   JSON, [documented](docs/FORMAT.md) so any script or tool can read them. STEP import of parts
   and whole assemblies, with their colours and materials, as a base to build on; export to STEP,
-  IGES, STL, OBJ, 3MF, glTF and PNG.
+  IGES, STL, OBJ, 3MF, glTF, PNG and SolidCraft designs (`.sc`).
 - **Drawings:** front, top, right and isometric views with exact hidden lines, centre marks and
   a title block, on A4 to A0, as PDF, SVG or DXF at true size.
 - **Command line** `oxyde-cli`: rebuild a part without a window, then measure, check, export,
@@ -180,14 +181,14 @@ the same object the tests in `crates/oxyde-tests/tests/cli.rs` read back.
 `oxyde-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server: through it an
 AI assistant builds parts feature by feature (fully defined sketches with SolidWorks-style
 dimensions, extrusions, revolves, fillets, shells, patterns, mirrors, holes, lofts, sweeps,
-equations), assembles them with mates, and checks its work with sections, probes, renders and a
-comparison against a reference part or STEP file. `thermal_study` runs a steady-state thermal
-study of the part or the assembly with the Simulation tab's engine and reports the temperatures
-of every body and the heat each load carries; `cooling_study` runs a Cooling study through
-OpenFOAM (air flowing round the model, or rising from it, while the bodies conduct) and reports
-the temperatures and the film coefficient the flow gives each set of faces; both can save the
-study for the tab to open. Its files are ordinary `.oxyprt` and `.oxyasm`
-files, to open and edit in the application. To use it from Claude Code, build it and register it,
+equations, freeform forms shaped by their cage), assembles them with mates, and checks its work
+with sections, probes, renders and a comparison against a reference part or STEP file.
+`thermal_study` runs a steady-state thermal study of the part or the assembly with the Simulation
+tab's engine and reports the temperatures of every body and the heat each load carries;
+`cooling_study` runs a Cooling study through OpenFOAM (air flowing round the model, or rising from
+it, while the bodies conduct) and reports the temperatures and the film coefficient the flow gives
+each set of faces; both can save the study for the tab to open. Its files are ordinary `.oxyprt`
+and `.oxyasm` files, to open and edit in the application. To use it from Claude Code, build it and register it,
 with the OpenCASCADE DLLs on `PATH` as for the tests:
 
 ```sh
@@ -202,6 +203,12 @@ A new build reaches the next session that starts the server.
 
 `oxyde-mcp --tools` prints its tools and their arguments, and `oxyde-mcp --batch calls.jsonl`
 runs tool calls from a file (one `{"tool": ..., "arguments": {...}}` per line) without a client.
+
+The server holds an assistant to models a person can use: its `review` tool says what a
+careful CAD user would point out (a part off the origin, a sketch that can still move, imported
+geometry instead of features, a component placed by hand instead of mated, parts inside one
+another), and `save_part` and `save_assembly` refuse to save past an error unless the assistant
+accepts it with a reason.
 
 In the application, the *MCP* button (after the command tabs) opens the assistant panel: it
 starts a coding agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com),
@@ -231,7 +238,7 @@ shape: geometry is rebuilt from it, the same way every time. The design rules ar
 | `oxyde-assembly` | Assemblies: components, mates and the 3D mate solver, bill of materials |
 | `oxyde-format` | Reading and writing `.oxyprt` parts and `.oxyasm` assemblies |
 | `oxyde-render` | Viewport scene and camera; software renderer (GPU fallback and reference), pixel-exact picking; the Render tab's path tracer |
-| `oxyde-sim` | Finite element simulation: tetrahedral meshing, static, frequency and thermal solvers, topology optimization, generative design on a grid of voxels, result plots; depends on no other crate |
+| `oxyde-sim` | Finite element simulation: tetrahedral meshing, static, frequency and thermal solvers, topology optimization, generative design on a grid of voxels, result plots, their sections and probes; depends on no other crate |
 | `oxyde-sim-gpu` | Generative design's solve on a graphics card: WGSL compute shaders through `wgpu`, the CPU's solve as fallback and reference |
 | `oxyde-flow` | Flow simulation through OpenFOAM, run as a separate program: cases written, run and read back; depends on no other crate |
 | `oxyde-app` | Desktop application (egui and wgpu) |

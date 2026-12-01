@@ -6,6 +6,151 @@ in [`changelog.d/`](changelog.d/README.md), one file each.
 
 ## Unreleased
 
+### Probes, sections and the mesh view in the Simulation tab (0.0.12, December 2026)
+
+- **Model, Mesh and Results** (the panel's *Show* row, and *Model* on the command bar): the
+  study's results stay while the model with its fixtures and loads, or the mesh they were
+  solved on, is shown; a plot button or *Results* shows them again. *Mesh* shows the mesh
+  already made while the model and the mesh settings are as they were, and makes a new one
+  otherwise, without throwing the results away.
+- **Section** (the panel's *Cut open*): the results, or the mesh, cut open by a plane square
+  to X, Y or Z, placed anywhere across the model, *Flip* keeping the other side. The inside
+  is coloured as the outside is, so the stresses or temperatures inside the part show.
+- **Probes** (the panel's *Probe*): each click on the results places a probe, P1, P2…,
+  labelled in the view with its value and listed in the panel with where it is; the values
+  follow the plot chosen, the time of a transient study and the mode of a frequency study,
+  and they read the inside on a section. *Clear* takes them away, or one at a time.
+
+### Studio (dark) theme (0.0.12, November 2026)
+
+- **Studio (dark)** (Preferences › Graphics › Interface): the Studio look in charcoal greys,
+  with light text, a brighter blue accent and a dark viewport that fades darker towards the
+  bottom, under a lighter contact shadow. It has Studio's layout (type scale, clustered
+  commands, flat section headers, the tree's eyes, dots and hairlines), and it turns on the
+  modern look and the timeline strip as Studio does.
+- **`oxyde-cli snapshot --style studio-dark`** draws a snapshot in its viewport colours.
+
+### Saved view preferences apply at start (0.0.12, November 2026)
+
+- **The viewport opens with the saved preferences**: the theme's viewport colours, the
+  modern look (ground grid, contact shadow, soft light, view cube), the mouse scheme and the
+  orbit and zoom speeds. Before, a new window and every start used the defaults until the
+  Preferences window was opened.
+
+### Generative design ends where it should, on every computer (0.0.12, November 2026)
+
+- **Maximize stiffness outcomes weigh their mass target**: each step now meets the target on
+  the design as it is projected. Before, the outcome came out up to 8 % lighter than asked.
+  The outcome is stiffer for the material it gains.
+- **Minimize mass outcomes settle under their limits**: in the last stage the design moves
+  less each time it swings across a stress or displacement limit, so it ends on a design
+  that meets them instead of wherever its last step left it.
+- **Outcomes no longer turn on the last digit of a rounding**, which Windows and Linux make
+  differently: a study ends on the same design, to a few digits, on either.
+- **An outcome shows Converged only when its design settled**, or its mass held steady over
+  the last steps with every limit met; otherwise it shows that it reached the iteration
+  limit.
+
+### Ellipses in sketches (0.0.12, November 2026)
+
+- **Convert Entities projects a tilted circle exactly**: a circle or arc of the part whose
+  plane is tilted to the sketch becomes the ellipse or elliptic arc it projects to, fixed in
+  place, and one seen edge-on the line across it. Before, such edges offered their vertices
+  only.
+- **Ellipses and elliptic arcs are sketch entities**, extruded, cut and revolved like circles
+  and arcs, with *point on ellipse* and *major* and *minor semi-axis* dimensions.
+  The assistant's sketches take `{"type": "ellipse", "center", "radii": [a, b], "angle"}`,
+  fully dimensioned. Trim, Extend and Offset Entities leave ellipses alone; Mirror Entities
+  copies them. There is no ellipse drawing tool yet.
+- **File format**: a part whose sketches hold an ellipse is written as `format_version` 3
+  (FORMAT.md §2, §3 Sketches); older Oxyde refuses it with a message. Parts without one are
+  written as before.
+
+### The generative design solver in its own crate (0.0.12, November 2026)
+
+- **Generative design studies take about half as long again**: the solver runs each
+  parallel step on threads started for that step, without `unsafe` code, where it kept
+  threads between steps before. Its outcomes are the same. The solver is now the crate
+  `oxyde-generative`, which depends on no other crate.
+
+### A broken generative study is refused with a message (0.0.12, November 2026)
+
+- **Generative design checks its input**: a body of the design space whose triangles name
+  points it does not have, whose face labels do not match its triangles, or with a point
+  that is not a number, is refused with a message naming the fault, where those triangles
+  were dropped before. A voxel grid that does not match its outcome is refused instead of
+  stopping Oxyde.
+
+### Planes no longer stand between the pointer and the part (0.0.12, November 2026)
+
+- **A click on the part picks the face or edge under it** while a command takes planes
+  (Sketch, Plane, Up To Surface, Mirror, Axis, Mate), however many planes cross it there. A
+  plane is picked on its outline or inside where no face is under the pointer, or in the
+  timeline or the tree; the plane that lights up under the pointer is the one a click takes.
+- **Planes you hid stay hidden**: a command that takes planes still shows those at their
+  default state, but no longer one hidden with its eye, nor any plane when View › Hide/Show
+  turns planes off. The same holds for the assembly's planes while a mate is made.
+
+### Converted edges follow the part (0.0.12, November 2026)
+
+- **Convert Entities' copies follow what they copy**: when the part changes, a copied edge
+  or vertex moves with it on the next rebuild, as in SolidWorks; deleting the copy ends
+  the link. While the edge or vertex is gone (a feature suppressed, a face removed) its
+  copy stays where it was and the sketch shows a warning; it follows again once it is
+  back.
+- **File format**: sketches write an optional `projections` list (FORMAT.md §3 Sketches).
+  Older Oxyde opens such parts and keeps the copies fixed where they were saved.
+
+### Ellipses on the solidcore kernel (0.0.12, November 2026)
+
+- **The solidcore kernel extrudes ellipses and elliptic arcs exactly**, as conic pieces of
+  at most a third of a turn; before, it refused them with a message. An ellipse's wall is
+  three faces, named as the ellipse's parts 1, 2 and 3, where OpenCASCADE makes one face
+  (part 0), so face names on such walls differ between the two kernels.
+
+### Solver threads capped for a whole run (0.0.12, November 2026)
+
+- **`OXYDE_SOLVER_THREADS`**, set to a whole number above zero, caps the threads of every
+  study, thermal, frequency, topology and generative design solve in the process, the
+  application's and the tests' alike. Unset, solves use every core as before.
+
+### Every edge converts exactly (0.0.12, November 2026)
+
+- **Convert Entities copies any edge of the part into a sketch exactly**: the part's own
+  ellipses, spline edges (of lofts, sweeps, fillets, imported STEP), Bézier curves,
+  parabolas and hyperbolas, in the sketch plane or projected onto it. A spline edge becomes
+  the spline on its projected poles, which is its projection exactly; before, such edges
+  offered their vertices only. The kernel approximates offset curves within a micrometre.
+- **Splines are sketch entities**, standing on their poles, extruded, cut and revolved like
+  other curves. Mirror Entities copies them; Trim, Extend and Offset Entities leave them
+  alone. There is no spline drawing tool yet.
+- **File format**: a part whose sketches hold a spline is written as `format_version` 4
+  (FORMAT.md §2, §3 Sketches); older Oxyde refuses it with a message. Parts without one are
+  written as before.
+
+### A window per document (0.0.12, November 2026)
+
+- **File › Open opens the document in a new window**, as Creo does; so do Open recent and
+  STEP import. A window that shows nothing yet is used instead, and Preferences › Graphics ›
+  Windows can bring back replacing the window's document. A file already open in a window
+  brings that window forward.
+- **Open in New Window** in an assembly component's context menu opens the part or
+  sub-assembly in a window of its own; Edit in place stays.
+- **Window menu**: every open window, Ctrl+Tab for the next one. Each window has its own
+  undo history, selection, sketch and panels.
+- Closing a window asks about its unsaved changes; closing the main window closes the
+  others, unless one has unsaved changes, which is brought forward instead.
+
+### Sketches and axes no longer stand between the pointer and the part (0.0.12, November 2026)
+
+- **A click on the part picks the face or edge under it** although a sketch's curve or a
+  reference axis is drawn there, as planes since the last change; a command that takes
+  sketches (Extrude, Revolve, Sweep, Loft, Hole Wizard, Plane) or axes (Revolve, Plane,
+  Axis, the patterns' directions) still takes them there. Off the part they are clicked
+  as before.
+- **The sketch or axis that lights up under the pointer is the one a click takes**, while
+  a command takes them.
+
 ### SolidCraft's kernel, a first trial (0.0.11, November 2026)
 
 - **solidcore**, the geometry kernel of SolidCraft, can build parts in a build made with the

@@ -364,6 +364,21 @@ is still open:
   then von Mises or first principal stress, displacement, factor of safety or contact
   pressure drawn on the deformed model with a legend, and the mesh on its own. Results go
   stale, and are hidden, when the model changes.
+- **Views, sections and probes** (`oxyde_sim::section`): the panel shows the *Model* (its
+  fixtures and loads), the *Mesh* or the *Results*, and the results stay while the other
+  two are shown; *Mesh* shows the mesh already made while the model and the mesh settings
+  are as they were. A section cuts the results (or the mesh) open by a plane square to an
+  axis, at a place across the mesh, taking away the side the axis points to (or the other):
+  the boundary is clipped there and the elements it goes through are cut, ten-node ones as
+  their eight four-node children, the cut coloured in the same bands. A probe is placed by
+  a click on the results: the ray meets the plot's triangles (the section's cut included)
+  and the point is kept as a mix of nodes, so it reads every plot, time and deformation
+  scale; probes are labelled in the view and listed with their value and position, for the
+  session (they are not saved). Tests: a section of a bar along X keeps the side wanted and
+  closes it with a cut of the bar's cross-section (four- and ten-node, on a plane of nodes
+  and between them), facing the side taken away; probes read a linear field exactly, on
+  the boundary, on the cut, on the deformed plot, and nothing beside the model or beyond
+  the section.
 - **Files** (`oxyde-app/src/simulation_files.rs`, `oxyde_format::simulation` and
   `results`, FORMAT.md §8–§9): the study saved as `.oxysim`, its results as `.oxyres`
   (written after every *Run* of a saved study), results checked against a fingerprint of
@@ -375,8 +390,8 @@ is still open:
   for curved parts. A Netgen cantilever is tested against beam theory
   (`oxyde-tests/tests/simulation.rs`).
 
-Still to do, in the order of §3: probing, a report, mesh controls, buckling studies
-(frequency studies are built, §10).
+Still to do, in the order of §3: a report, mesh controls, buckling studies (frequency
+studies are built, §10).
 
 ## 7. Studies and thermal studies
 

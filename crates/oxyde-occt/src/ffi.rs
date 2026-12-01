@@ -97,6 +97,8 @@ pub(crate) mod bridge {
         ProfileSegment,
         StartCap,
         EndCap,
+        /// A face made from a patch (`index` is the patch's).
+        Patch,
     }
 
     /// `input` and `index` are meaningful depending on `kind`
@@ -440,6 +442,10 @@ pub(crate) mod bridge {
             points: &[f64],
             triangles: &[u32],
         ) -> Result<OpResultData>;
+
+        /// A solid from bicubic Bézier patches sewn together: 48 numbers a patch, its 16
+        /// control points x y z, the `j`-th along v after one another for each `i` along u.
+        fn solid_from_patches(self: Pin<&mut Session>, poles: &[f64]) -> Result<OpResultData>;
 
         /// `kind`: 0 = fuse, 1 = cut, 2 = common; all `tools` at once.
         fn boolean_op(

@@ -872,6 +872,7 @@ impl OxydeApp {
             show_mesh: false,
             frame: None,
             cut: cutting.then_some((prefs.cut_axis, position)),
+            section: None,
             threshold: 0.0,
             smooth: false,
             ghost: false,
@@ -1604,6 +1605,7 @@ impl OxydeApp {
         });
         self.simulation.error = None;
         self.simulation.show_plot = true;
+        self.simulation.view_mesh = false;
     }
 
     /// While a flow's trajectories play: their clock moves on, and the viewport is drawn

@@ -1918,6 +1918,13 @@ mod tests {
             "add_component",
             json!({ "file": "Block.oxyprt", "position": [100, 0, 0] }),
         );
+        call(
+            &mut session,
+            "add_mate",
+            json!({ "kind": "coincident",
+                    "a": { "component": "Block<1>", "face": { "normal": "+x" } },
+                    "b": { "component": "Block<2>", "face": { "normal": "-x" } } }),
+        );
         let study = json!({
             "loads": [
                 { "type": "heat_power", "power": 10,

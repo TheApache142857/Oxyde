@@ -264,6 +264,14 @@ impl std::fmt::Debug for FileData {
     }
 }
 
+/// A freeform body, as Fusion 360's Form makes them: a closed cage of quadrilaterals whose
+/// smooth surface (`oxyde_geom::form`) is made a solid, a new body ("Form1"). Moving the
+/// cage's points shapes it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Form {
+    pub cage: oxyde_geom::form::Cage,
+}
+
 /// Solid geometry imported from a STEP file ("Imported1"). The file's contents are kept in
 /// the part, so the part no longer needs the original file. Added to the body like a boss.
 #[derive(Debug, Clone, PartialEq)]
@@ -308,6 +316,7 @@ pub enum FeatureKind {
     Combine(Combine),
     Hole(Hole),
     Loft(Loft),
+    Form(Form),
 }
 
 impl FeatureKind {
@@ -346,6 +355,7 @@ impl FeatureKind {
                 ExtrudeOp::Cut => "Cut-Loft",
                 ExtrudeOp::Intersect => "Intersect-Loft",
             },
+            FeatureKind::Form(_) => "Form",
         }
     }
 
@@ -360,7 +370,8 @@ impl FeatureKind {
             | FeatureKind::Mirror(_)
             | FeatureKind::Import(_)
             | FeatureKind::Combine(_)
-            | FeatureKind::Loft(_) => Vec::new(),
+            | FeatureKind::Loft(_)
+            | FeatureKind::Form(_) => Vec::new(),
             FeatureKind::Extrude(e) => e
                 .extent
                 .depth()
@@ -578,7 +589,7 @@ impl FeatureKind {
                 m.plane.collect_features(&mut out);
                 out.extend(m.bodies.iter().map(|b| b.feature));
             }
-            FeatureKind::Import(_) => {}
+            FeatureKind::Import(_) | FeatureKind::Form(_) => {}
             FeatureKind::Combine(c) => {
                 out.push(c.target.feature);
                 out.extend(c.tools.iter().map(|b| b.feature));
