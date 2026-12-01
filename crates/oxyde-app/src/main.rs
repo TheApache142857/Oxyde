@@ -242,6 +242,8 @@ fn main() -> eframe::Result<()> {
         eprintln!("{problem}");
     }
     let file = start.file;
+    // Parts imported from STEP open from a cache after the first time (`oxyde_occt::import_cache`).
+    oxyde_occt::import_cache::set_folder(oxyde_occt::import_cache::default_folder());
     let prefs = prefs::Preferences::load();
     kernel::choose(start.kernel.unwrap_or(prefs.kernel));
     let software = std::env::var("OXYDE_RENDERER").is_ok_and(|v| v.eq_ignore_ascii_case("cpu"))

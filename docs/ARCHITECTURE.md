@@ -306,3 +306,21 @@ File › Import STEP assembly turns a STEP file's product structure into Oxyde d
 Mates are not in STEP files; components keep their imported positions until mated.
 OCCT's STEP translators and XCAF application are not thread-safe, so the shim serializes
 every STEP read and write behind one lock.
+
+### The import cache
+
+That lock makes STEP reading the slowest part of opening an assembly of imported parts:
+the parts load on every core, but their STEP files are read one at a time (the RC car's
+245 parts, 81 MB of STEP, took 21.5 s to open).
+`oxyde_occt::import_cache` keeps each import's result, its shape in OCCT's binary BRep
+format (`BinTools`, without triangulations) with the colours and material the file gave
+it, in a folder named by the application: `~/Library/Caches/Oxyde/imports` on macOS,
+`%LOCALAPPDATA%\Oxyde\cache\imports` on Windows, `$XDG_CACHE_HOME/oxyde/imports`
+elsewhere, or the folder `OXYDE_IMPORT_CACHE` names (`off` turns it off). An entry is
+named after a hash of the STEP bytes, the OCCT version and the entry format, so a new
+OCCT or a new format reads every older entry as a miss. A BRep reads without the lock
+and many times faster (the RC car opens in 3.0 s the second time). The faces of a shape
+read back come in the order they were written, so imported faces keep their names
+(`oxyde-tests/tests/import_cache.rs` checks this face for face). Nothing in the folder is
+a document: an entry that cannot be read is removed and the STEP read again, and past
+4 GiB the entries used longest ago are removed down to 3 GiB.

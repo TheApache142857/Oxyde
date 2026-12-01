@@ -30,14 +30,11 @@ pub struct Splash {
     finished_at: Option<f64>,
     /// Started with a file: the card goes once it is open.
     auto_close: bool,
-    started_at: Option<f64>,
 }
 
 /// The card's size.
 const CARD: Vec2 = Vec2::new(600.0, 360.0);
 const ART_HEIGHT: f32 = 236.0;
-/// Shortest time the loading bar is seen, so it does not flash by.
-const MIN_LOADING: f64 = 0.9;
 
 impl Splash {
     pub fn new(file: Option<PathBuf>) -> Self {
@@ -55,12 +52,17 @@ impl Splash {
             shown: 0.0,
             finished_at: None,
             auto_close,
-            started_at: None,
         }
     }
 
     fn loading(&self) -> bool {
         self.finished_at.is_none()
+    }
+
+    /// Whether start-up is still under way, for a test timing it.
+    #[cfg(test)]
+    pub(crate) fn loading_now(&self) -> bool {
+        self.loading()
     }
 
     fn progress(&self) -> f32 {
@@ -114,21 +116,15 @@ pub fn draw_mark(painter: &egui::Painter, center: Pos2, size: f32, accent: Color
 }
 
 impl OxydeApp {
-    /// Does one start-up step per frame.
+    /// Does one start-up step per frame, at once: nothing waits for the bar, which is seen
+    /// to fill as the steps go.
     pub(crate) fn splash_step(&mut self, ctx: &egui::Context) {
         let now = ctx.input(|i| i.time);
         let splash = &mut self.splash;
-        let started = *splash.started_at.get_or_insert(now);
         if splash.steps.is_empty() {
             return;
         }
-        // Each step gets its share of the minimum time, so the bar is seen to move.
-        let share = MIN_LOADING / splash.total as f64;
-        let due = started + share * (splash.total - splash.steps.len()) as f64;
         ctx.request_repaint();
-        if now < due {
-            return;
-        }
         let step = splash.steps.remove(0);
         splash.status = match splash.steps.first() {
             Some(Step::Viewport) => {
@@ -215,7 +211,10 @@ impl OxydeApp {
                         painter.vline(
                             x,
                             y0..=y0 + art.height() / 4.0,
-                            Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(79, 195, 247, alpha)),
+                            Stroke::new(
+                                1.0_f32,
+                                Color32::from_rgba_unmultiplied(79, 195, 247, alpha),
+                            ),
                         );
                     }
                     x += 24.0;
@@ -227,7 +226,10 @@ impl OxydeApp {
                     painter.hline(
                         art.x_range(),
                         y,
-                        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(79, 195, 247, alpha)),
+                        Stroke::new(
+                            1.0_f32,
+                            Color32::from_rgba_unmultiplied(79, 195, 247, alpha),
+                        ),
                     );
                     y += 24.0;
                 }

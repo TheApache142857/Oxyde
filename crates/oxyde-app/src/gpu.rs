@@ -30,6 +30,7 @@ use eframe::egui;
 use eframe::egui_wgpu::{self, wgpu};
 use oxyde_render::{
     Camera, EdgePass, Floor, GpuMesh, HIDDEN_DASH, Highlight, Material, Pick, Style, TextureRef,
+    f32_bytes, u32_bytes,
 };
 
 /// Anti-aliasing by default: 4× multisampling.
@@ -47,7 +48,7 @@ const VIEW_BYTES: u64 = 23 * 16;
 const AO_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 /// One edge segment in its vertex buffer: start, end, edge index, millimetres along the
 /// edge where it starts.
-const SEGMENT_BYTES: u64 = 32;
+const SEGMENT_BYTES: u64 = GpuMesh::SEGMENT_BYTES as u64;
 
 const SHADER: &str = r#"
 struct View {
@@ -478,14 +479,6 @@ fn edge_id_fs(in: EdgeOut) -> @location(0) u32 {
 }
 "#;
 
-fn bytes_f32(values: impl IntoIterator<Item = f32>) -> Vec<u8> {
-    values.into_iter().flat_map(f32::to_le_bytes).collect()
-}
-
-fn bytes_u32(values: impl IntoIterator<Item = u32>) -> Vec<u8> {
-    values.into_iter().flat_map(u32::to_le_bytes).collect()
-}
-
 /// Off-screen targets for one viewport size.
 struct Targets {
     width: u32,
@@ -602,7 +595,7 @@ fn material_bytes(
             Some((t, tex)) => (t as f32, tex.aspect()),
             None => (-1.0, 1.0),
         };
-        out.extend(bytes_f32([
+        out.extend(f32_bytes(&[
             f32::from(c[0]),
             f32::from(c[1]),
             f32::from(c[2]),
@@ -889,7 +882,7 @@ impl GpuViewport {
             },
         ];
         let face_buffers = [wgpu::VertexBufferLayout {
-            array_stride: 28,
+            array_stride: GpuMesh::VERTEX_BYTES as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
             attributes: &face_attributes,
         }];
@@ -1187,18 +1180,8 @@ impl GpuViewport {
             self.mesh = None;
             return;
         }
-        let mut vertices = Vec::with_capacity(mesh.positions.len() * 28);
-        for ((p, n), face) in mesh.positions.iter().zip(&mesh.normals).zip(&mesh.faces) {
-            vertices.extend(bytes_f32(p.iter().chain(n.iter()).copied()));
-            vertices.extend(face.to_le_bytes());
-        }
-        let mut segments = Vec::with_capacity(mesh.segments.len() * SEGMENT_BYTES as usize);
-        for (i, (a, b, edge)) in mesh.segments.iter().enumerate() {
-            segments.extend(bytes_f32(a.iter().chain(b.iter()).copied()));
-            segments.extend(edge.to_le_bytes());
-            let start = mesh.segment_starts.get(i).copied().unwrap_or(0.0);
-            segments.extend(start.to_le_bytes());
-        }
+        let vertices = mesh.vertex_bytes();
+        let segments = mesh.segment_bytes();
         // Empty buffers are not allowed: pad with a few bytes.
         let pad = |mut v: Vec<u8>| {
             if v.is_empty() {
@@ -1247,14 +1230,14 @@ impl GpuViewport {
             vertices: buffer("oxyde vertices", &pad(vertices), wgpu::BufferUsages::VERTEX),
             indices: buffer(
                 "oxyde indices",
-                &pad(bytes_u32(mesh.indices.iter().copied())),
+                &pad(u32_bytes(&mesh.indices)),
                 wgpu::BufferUsages::INDEX,
             ),
             index_count: mesh.indices.len() as u32,
             opaque_count: opaque.len() as u32,
             opaque: buffer(
                 "oxyde opaque indices",
-                &pad(bytes_u32(opaque)),
+                &pad(u32_bytes(&opaque)),
                 wgpu::BufferUsages::INDEX,
             ),
             transparent,
@@ -1453,13 +1436,13 @@ impl GpuViewport {
         view.extend(ground.map_or([0.0; 4], |g| [g.shadow, g.grid, g.step as f32, g.y as f32]));
         view.extend(ground.map_or([0.0; 4], |g| g.footprint.map(|v| v as f32)));
         self.queue
-            .write_buffer(&self.uniforms, 0, &bytes_f32(view.clone()));
+            .write_buffer(&self.uniforms, 0, &f32_bytes(&view));
         // The reflection pass: flagged, and without occlusion.
         if let Some(flag) = view.get_mut(mirror_flag) {
             *flag = 1.0;
         }
         self.queue
-            .write_buffer(&self.mirror_uniforms, 0, &bytes_f32(view));
+            .write_buffer(&self.mirror_uniforms, 0, &f32_bytes(&view));
 
         let (faces, edges) = self
             .mesh
@@ -1470,7 +1453,7 @@ impl GpuViewport {
             self.device
                 .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                     label: Some(label),
-                    contents: &bytes_u32(data),
+                    contents: &u32_bytes(&data),
                     usage: wgpu::BufferUsages::STORAGE,
                 })
         };
@@ -1618,7 +1601,7 @@ impl GpuViewport {
                         self.device
                             .create_buffer_init(&wgpu::util::BufferInitDescriptor {
                                 label: Some("oxyde transparent indices"),
-                                contents: &bytes_u32(t),
+                                contents: &u32_bytes(&t),
                                 usage: wgpu::BufferUsages::INDEX,
                             });
                     (key, buffer, count)
@@ -2015,7 +1998,7 @@ impl GpuViewport {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use eframe::egui_wgpu::{self, wgpu};
     use oxyde_geom::{Point3, Vec3};
     use oxyde_kernel::Kernel;
@@ -2306,7 +2289,7 @@ mod tests {
     }
 
     /// A headless GPU, or `None` on machines without one.
-    fn gpu() -> Option<egui_wgpu::RenderState> {
+    pub(crate) fn gpu() -> Option<egui_wgpu::RenderState> {
         let instance = wgpu::Instance::default();
         let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
         let (device, queue) =

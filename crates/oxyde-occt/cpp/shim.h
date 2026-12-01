@@ -72,6 +72,8 @@ public:
     OpResultData boolean_op(std::uint8_t kind, std::uint64_t target,
                             rust::Slice<const std::uint64_t> tools);
     OpResultData solid_from_patches(rust::Slice<const double> poles);
+    rust::Vec<std::uint8_t> write_brep(std::uint64_t shape);
+    std::uint64_t read_brep(rust::Slice<const std::uint8_t> bytes);
     OpResultData solid_from_mesh(rust::Slice<const double> points,
                                  rust::Slice<const std::uint32_t> triangles);
     OpResultData fillet(std::uint64_t shape, rust::Slice<const std::uint32_t> edges,

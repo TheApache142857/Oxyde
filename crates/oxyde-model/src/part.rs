@@ -1925,8 +1925,8 @@ fn build_import<K: Kernel>(
         .import_step(import.data.bytes())
         .map_err(|e| format!("{}: {e}", import.file_name))?;
     let shape = imported.shape;
-    let faces = match kernel.topology(shape) {
-        Ok(topology) => topology.faces.len() as u32,
+    let faces = match kernel.topology_counts(shape) {
+        Ok(counts) => counts.faces as u32,
         Err(e) => {
             kernel.release(shape);
             return Err(e.to_string());
