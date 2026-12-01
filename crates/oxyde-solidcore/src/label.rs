@@ -52,6 +52,7 @@ fn sort_key(s: &FaceSource) -> (u8, u32, u32) {
         FaceSource::ProfileSegment(id) => (4, id, 0),
         FaceSource::StartCap => (5, 0, 0),
         FaceSource::EndCap => (6, 0, 0),
+        FaceSource::Patch(i) => (7, i, 0),
     }
 }
 

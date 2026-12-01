@@ -54,6 +54,9 @@ pub enum FaceKey {
     /// Face of geometry imported from a file, by its position in the imported shape (stable,
     /// since the stored file does not change).
     Imported { feature: FeatureId, index: u32 },
+    /// Face of a form made from the patch with this index (`oxyde_geom::form`): stable while
+    /// the cage keeps its faces, whatever its points do.
+    Form { feature: FeatureId, patch: u32 },
     /// Face whose origin the kernel did not report. Not stable: references to it are
     /// flagged.
     Unknown { feature: FeatureId, index: u32 },
@@ -89,6 +92,7 @@ impl FaceKey {
             | FaceKey::Offset { feature, .. }
             | FaceKey::Instance { feature, .. }
             | FaceKey::Imported { feature, .. }
+            | FaceKey::Form { feature, .. }
             | FaceKey::Unknown { feature, .. } => *feature,
         }
     }
@@ -426,6 +430,7 @@ impl fmt::Display for FaceKey {
                 face,
             } => write!(f, "{feature}[{i},{j}]({face})"),
             FaceKey::Imported { feature, index } => write!(f, "{feature}.imported[{index}]"),
+            FaceKey::Form { feature, patch } => write!(f, "{feature}.form[{patch}]"),
             FaceKey::Unknown { feature, index } => write!(f, "{feature}.face#{index}"),
         }
     }

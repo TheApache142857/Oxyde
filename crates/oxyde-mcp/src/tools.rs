@@ -236,6 +236,47 @@ pub fn list() -> Vec<Value> {
                 "angle": number("Degrees, with distance."), "flip": boolean("Swap the faces."), "name": string("") }),
             &["edges", "distance"],
         ),
+        // ---- Forms ----
+        tool(
+            "form_create",
+            "Starts a freeform body, as Fusion 360's Form does: a control cage of \
+            quadrilaterals whose smooth surface (Catmull-Clark) is made a solid, a new body. \
+            Shape it with form_edit; form_cage lists its points and faces.",
+            json!({ "primitive": json!({ "type": "string", "enum": ["box", "quadball", "cylinder", "torus"],
+                    "description": "The starting cage (default box)." }),
+                "size": any("box: [x, y, z] mm (default [20, 20, 20])."),
+                "radius": number("quadball and cylinder: mm (default 10)."),
+                "height": number("cylinder: mm along Z (default 20)."),
+                "major_radius": number("torus: mm, the ring (default 20)."),
+                "minor_radius": number("torus: mm, the tube (default 5)."),
+                "segments": any("Faces along each direction: a count, or [x, y, z] for a box, \
+                    [around, along] for a cylinder (around a multiple of 4), [around, across] for a \
+                    torus. Default 2 (box, quadball), [4, 4] (cylinder), [8, 8] (torus)."),
+                "at": any("[x, y, z] of its centre, mm (default the origin)."),
+                "name": string("") }),
+            &[],
+        ),
+        tool(
+            "form_cage",
+            "A form's control cage: every point (id, position) and face (id, its four point \
+            ids), or only those within `within` mm of `near`, and the cage's bounds.",
+            json!({ "form": feature.clone(), "near": any("[x, y, z] mm."), "within": number("mm.") }),
+            &["form"],
+        ),
+        tool(
+            "form_edit",
+            "Shapes a form: `refine` splits every face of the cage in four first (more control, \
+            the same shape), then each move in turn picks points and moves, scales or turns \
+            them. The surface follows the cage, a little inside it.",
+            json!({ "form": feature.clone(),
+                "refine": any("true, or 1 or 2 times (default none)."),
+                "moves": any("A list of {\"points\": [ids], \"faces\": [ids], \"edges\": [[a, b]], \
+                    \"where\": {\"x\"|\"y\"|\"z\": {\"above\": mm, \"below\": mm}} (which points), and \
+                    \"translate\": [dx, dy, dz] mm, \"scale\": factor or [fx, fy, fz] (about \"about\", \
+                    default the picked points' middle), \"rotate\": {\"axis\": [x, y, z], \"degrees\", \
+                    \"about\"}}.") }),
+            &["form"],
+        ),
         tool(
             "shell",
             "Hollows the part, removing faces (or none for a closed void).",
@@ -705,6 +746,9 @@ fn dispatch(session: &mut Session, name: &str, args: &Value) -> Result<ToolOutpu
         "fillet" => modelling::blend(session, args, false),
         "chamfer" => modelling::blend(session, args, true),
         "shell" => modelling::shell(session, args),
+        "form_create" => crate::forming::create(session, args),
+        "form_cage" => crate::forming::cage(session, args),
+        "form_edit" => crate::forming::edit(session, args),
         "linear_pattern" => modelling::linear_pattern(session, args),
         "circular_pattern" => modelling::circular_pattern(session, args),
         "mirror" => modelling::mirror(session, args),

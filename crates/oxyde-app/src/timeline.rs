@@ -108,6 +108,7 @@ pub fn feature_icon(kind: &FeatureKind) -> Icon {
         FeatureKind::Axis(_) => Icon::RefAxis,
         FeatureKind::Import(_) => Icon::Imported,
         FeatureKind::Combine(_) => Icon::Combine,
+        FeatureKind::Form(_) => Icon::NewBody,
     }
 }
 
@@ -1162,6 +1163,18 @@ impl OxydeApp {
                         .map(|f| f.name().to_owned())
                         .unwrap_or_default(),
                     import.file_name
+                );
+            }
+            FeatureKind::Form(form) => {
+                self.status = format!(
+                    "{} is shaped by its cage of {} faces: through the MCP server's form tools \
+                     for now; shaping it in the window comes next",
+                    self.doc
+                        .part
+                        .feature(id)
+                        .map(|f| f.name().to_owned())
+                        .unwrap_or_default(),
+                    form.cage.faces.len()
                 );
             }
         }

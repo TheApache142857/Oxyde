@@ -28,6 +28,7 @@
 )]
 
 mod ellipse;
+pub mod form;
 mod nurbs;
 mod path;
 mod plane;

@@ -71,11 +71,14 @@ pub const FORMAT_VERSION: u32 = 1;
 
 /// The newest `format_version` of parts this crate reads: 2 adds the reference planes
 /// other than offset ones (at an angle, through a line, through three points, normal to a
-/// curve), 3 ellipses and elliptic arcs in sketches, 4 splines in sketches. A part is
-/// written with the oldest version that holds what it has, so older readers still open it,
-/// and refuse the others with a clear message instead of failing on a plane or a curve they
-/// cannot read.
-pub const PART_FORMAT_VERSION: u32 = 4;
+/// curve), 3 ellipses and elliptic arcs in sketches, 4 splines in sketches, 5 forms. A part
+/// is written with the oldest version that holds what it has, so older readers still open
+/// it, and refuse the others with a clear message instead of failing on a plane, a curve or
+/// a feature they cannot read.
+pub const PART_FORMAT_VERSION: u32 = 5;
+
+/// The `format_version` of parts whose sketches hold a spline (and no form).
+pub const SPLINE_PART_FORMAT_VERSION: u32 = 4;
 
 /// The `format_version` of parts whose sketches hold an ellipse or an elliptic arc (and no
 /// spline).
@@ -395,8 +398,14 @@ pub fn part_version(definition: &PartDefinition) -> u32 {
     let new_plane = definition.features.iter().any(
         |f| matches!(f.kind(), FeatureKind::Plane(p) if !matches!(p, RefPlane::Offset { .. })),
     );
-    if spline {
+    let form = definition
+        .features
+        .iter()
+        .any(|f| matches!(f.kind(), FeatureKind::Form(_)));
+    if form {
         PART_FORMAT_VERSION
+    } else if spline {
+        SPLINE_PART_FORMAT_VERSION
     } else if ellipse {
         ELLIPSE_PART_FORMAT_VERSION
     } else if new_plane {
@@ -1569,14 +1578,16 @@ mod tests {
 
     #[test]
     fn newer_versions_are_refused() {
-        let manifest = MANIFEST_V1.replace("\"format_version\":1", "\"format_version\":5");
+        let newer = PART_FORMAT_VERSION + 1;
+        let manifest = MANIFEST_V1.replace(
+            "\"format_version\":1",
+            &format!("\"format_version\":{newer}"),
+        );
         let bytes = archive_with(&[(MANIFEST, &manifest)]);
         assert!(matches!(
             read_part(Cursor::new(bytes)),
-            Err(FormatError::UnsupportedVersion {
-                found: 5,
-                supported: 4
-            })
+            Err(FormatError::UnsupportedVersion { found, supported })
+                if found == newer && supported == PART_FORMAT_VERSION
         ));
     }
 

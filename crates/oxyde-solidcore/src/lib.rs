@@ -429,6 +429,10 @@ impl Kernel for SolidcoreKernel {
         Err(not_yet("make a solid from a mesh"))
     }
 
+    fn solid_from_patches(&mut self, _: &[oxyde_geom::form::Patch]) -> Result<OpResult> {
+        Err(not_yet("make a form's surface"))
+    }
+
     fn fillet(&mut self, _: ShapeHandle, _: &[u32], _: f64) -> Result<OpResult> {
         Err(not_yet("fillet"))
     }

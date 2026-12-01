@@ -27,9 +27,9 @@ use crate::equations::{EquationResults, Equations};
 use crate::error::ModelError;
 use crate::feature::{
     AxisRef, BodyId, ChamferShape, CircularPattern, Combine, CombineOp, CurveRef, EdgeBlend,
-    Extrude, ExtrudeExtent, ExtrudeOp, Feature, FeatureId, FeatureKind, Hole, HoleKind, Import,
-    LinearPattern, Loft, Mirror, PlaneRef, PointRef, RefAxis, RefPlane, Revolve, RevolveAxis,
-    Shell, Sketch, SketchPlane, Sweep,
+    Extrude, ExtrudeExtent, ExtrudeOp, Feature, FeatureId, FeatureKind, Form, Hole, HoleKind,
+    Import, LinearPattern, Loft, Mirror, PlaneRef, PointRef, RefAxis, RefPlane, Revolve,
+    RevolveAxis, Shell, Sketch, SketchPlane, Sweep,
 };
 use crate::material::Material;
 use crate::naming::{FaceKey, FaceName, Resolution};
@@ -1352,6 +1352,9 @@ fn build_feature<K: Kernel>(
                 result.produced = Some(body);
                 result.tool = Some(tool);
             }
+            FeatureKind::Form(form) => {
+                result.produced = Some(build_form(&ctx, form, kernel)?);
+            }
         }
         Ok(())
     })
@@ -1873,6 +1876,37 @@ fn apply_named_tool<K: Kernel>(
             if !new_body {
                 kernel.release(tool.shape);
             }
+            Err(e)
+        }
+    }
+}
+
+/// A form's solid, a body of its own: the cage's smooth surface sewn from its patches, each
+/// face named after its patch.
+fn build_form<K: Kernel>(ctx: &Context<'_>, form: &Form, kernel: &mut K) -> Result<Body, String> {
+    let id = ctx.feature().id;
+    let patches = form.cage.surface().map_err(|e| e.to_string())?;
+    let made = kernel
+        .solid_from_patches(&patches)
+        .map_err(|e| e.to_string())?;
+    let names: Vec<Option<FaceName>> = made
+        .history
+        .faces
+        .iter()
+        .map(|sources| {
+            sources.iter().find_map(|s| match *s {
+                FaceSource::Patch(patch) => {
+                    Some(FaceName::new(FaceKey::Form { feature: id, patch }))
+                }
+                _ => None,
+            })
+        })
+        .collect();
+    let mut work = Working::from(ctx.body);
+    match work.push(BodyId::new(id, 0), made.shape, names, true, kernel) {
+        Ok(()) => Ok(work.finish(id)),
+        Err(e) => {
+            work.abort(kernel);
             Err(e)
         }
     }
