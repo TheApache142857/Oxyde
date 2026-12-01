@@ -91,7 +91,11 @@ impl AssemblyDoc {
             if self.loaded.contains_key(&id) {
                 continue;
             }
-            match load(kernel, &self.dir.join(&path), 0) {
+            match load(
+                kernel,
+                &oxyde_assembly::paths::absolute(&path, Some(&self.dir)),
+                0,
+            ) {
                 Ok(loaded) => {
                     self.loaded.insert(id, loaded);
                 }
@@ -291,10 +295,11 @@ pub(crate) fn load(kernel: &mut OcctKernel, path: &Path, depth: usize) -> Result
         }
         DocumentKind::Assembly => {
             let file = load_assembly(path).map_err(|e| format!("{}: {e}", path.display()))?;
-            let dir = path.parent().map(Path::to_path_buf).unwrap_or_default();
+            let dir = folder(path);
             let mut children = BTreeMap::new();
             for c in &file.assembly.components {
-                if let Ok(child) = load(kernel, &dir.join(&c.path), depth + 1) {
+                let file = oxyde_assembly::paths::absolute(&c.path, Some(&dir));
+                if let Ok(child) = load(kernel, &file, depth + 1) {
                     children.insert(c.id, child);
                 }
             }
@@ -463,7 +468,10 @@ pub(crate) fn mate_ref(doc: &AssemblyDoc, kernel: &OcctKernel, value: &Value) ->
 }
 
 /// A component of `assembly` by id or name ("PSU body<1>", or "PSU body" when unique).
-fn component_in(assembly: &oxyde_assembly::Assembly, value: &Value) -> Result<ComponentId> {
+pub(crate) fn component_in(
+    assembly: &oxyde_assembly::Assembly,
+    value: &Value,
+) -> Result<ComponentId> {
     if let Some(n) = value.as_u64() {
         return assembly
             .components
@@ -490,14 +498,22 @@ fn component_in(assembly: &oxyde_assembly::Assembly, value: &Value) -> Result<Co
     }
 }
 
-/// The component path, relative to the assembly's folder when it is inside it.
+/// The folder of the assembly at `path`, absolute: a stored component path may climb out
+/// of it with `..`, which a relative folder (a file opened by its bare name) cannot follow.
+pub(crate) fn folder(path: &Path) -> PathBuf {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    path.parent().map(Path::to_path_buf).unwrap_or_default()
+}
+
+/// The component path as an assembly in `dir` stores it: relative to that folder, with `/`
+/// separators and `..` for a part beside or above the folder, as the application writes it
+/// (`oxyde_assembly::paths`), so the assembly and its parts can be moved together. The path
+/// as it was given only when there is no relative way (another drive): a canonical one would
+/// carry Windows' `\\?\` prefix into the file.
 pub(crate) fn relative(dir: &Path, file: &Path) -> String {
-    let absolute = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
-    let (dir, file) = (absolute(dir), absolute(file));
-    match file.strip_prefix(&dir) {
-        Ok(rest) => rest.to_string_lossy().replace('\\', "/"),
-        Err(_) => file.to_string_lossy().into_owned(),
-    }
+    let canonical = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+    oxyde_assembly::paths::relative(&canonical(file), &canonical(dir))
+        .unwrap_or_else(|| file.to_string_lossy().into_owned())
 }
 
 /// Meshes of every visible part occurrence, placed.
@@ -553,5 +569,40 @@ mod tests {
         assert!((r[2][0] - 1.0).abs() < 1e-12);
         let m = rotation(Some(&json!([[1, 0, 0], [0, 0, -1], [0, 1, 0]]))).unwrap();
         assert_eq!(m[1][2], -1.0);
+    }
+
+    /// A part beside or above the assembly's folder is stored with `..`, never as an
+    /// absolute path: the assembly must open again once its folder has moved.
+    #[test]
+    fn component_paths_are_relative_outside_the_folder_too() {
+        let root = std::env::temp_dir().join(format!("oxyde-mcp-paths-{}", std::process::id()));
+        let folder = root.join("case").join("thermal");
+        std::fs::create_dir_all(folder.join("parts")).unwrap();
+        let inside = folder.join("parts").join("pad.oxyprt");
+        let above = root.join("case").join("heatsink.oxyprt");
+        std::fs::write(&inside, b"").unwrap();
+        std::fs::write(&above, b"").unwrap();
+        assert_eq!(relative(&folder, &inside), "parts/pad.oxyprt");
+        assert_eq!(relative(&folder, &above), "../heatsink.oxyprt");
+        // What is stored leads back to the file.
+        assert_eq!(
+            std::fs::canonicalize(oxyde_assembly::paths::absolute(
+                &relative(&folder, &above),
+                Some(&folder)
+            ))
+            .unwrap(),
+            std::fs::canonicalize(&above).unwrap()
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// An assembly opened by its bare file name still has a folder `..` can leave.
+    #[test]
+    fn the_folder_of_a_bare_file_name_is_absolute() {
+        let dir = folder(Path::new("lamp.oxyasm"));
+        assert!(dir.is_absolute());
+        assert_eq!(dir, std::env::current_dir().unwrap());
+        let above = oxyde_assembly::paths::absolute("../heatsink.oxyprt", Some(&dir));
+        assert_eq!(above.parent(), dir.parent());
     }
 }

@@ -207,7 +207,7 @@ pub(crate) fn measure(session: &mut Session, args: &Value) -> Result<ToolOutput>
     })
 }
 
-fn size(args: &Value) -> Result<(usize, usize)> {
+pub(crate) fn size(args: &Value) -> Result<(usize, usize)> {
     match args::opt(args, "size") {
         None => Ok((640, 480)),
         Some(v) => {
@@ -228,7 +228,12 @@ fn region(args: &Value) -> Result<Option<picture::Region>> {
     Ok(Some([[a.x, a.y, a.z], [b.x, b.y, b.z]]))
 }
 
-fn write_image(session: &mut Session, args: &Value, stem: &str, png: Vec<u8>) -> Result<Image> {
+pub(crate) fn write_image(
+    session: &mut Session,
+    args: &Value,
+    stem: &str,
+    png: Vec<u8>,
+) -> Result<Image> {
     let path = match args::opt_str(args, "out")? {
         Some(p) => PathBuf::from(p),
         None => session.next_picture(stem),
