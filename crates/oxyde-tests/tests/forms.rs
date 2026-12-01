@@ -147,3 +147,72 @@ fn pulling_a_cage_point_changes_the_solid() {
     let (after, ..) = solid_of(&mut kernel, &cage);
     assert!(after > before * 1.05, "{before} then {after}");
 }
+
+/// Every feature of `part` built without a warning.
+fn assert_all_ok(part: &oxyde_model::Part) {
+    for entry in part.timeline() {
+        assert_eq!(
+            entry.status,
+            oxyde_model::FeatureStatus::Ok,
+            "{}",
+            entry.name
+        );
+    }
+}
+
+#[test]
+fn a_form_feature_is_a_body_whose_faces_are_named_after_its_patches() {
+    use oxyde_model::{FaceKey, FaceName, FeatureKind, Form, Part};
+    let mut kernel = OcctKernel::new();
+    let mut part = Part::new();
+    let cage = Cage::quadball(10.0, 2);
+    let id = part.add_feature(FeatureKind::Form(Form { cage: cage.clone() }));
+    part.rebuild(&mut kernel);
+    assert_all_ok(&part);
+    assert_eq!(part.features()[0].name(), "Form1");
+    let body = part.body().unwrap();
+    assert_eq!(body.solids.len(), 1);
+    let volume = kernel.volume(body.solids[0].shape).unwrap();
+    assert!((volume - patches_volume(&cage.surface().unwrap())).abs() < 1e-6 * volume);
+    // Every face found by its patch's name.
+    for patch in 0..(4 * cage.faces.len()) as u32 {
+        let name = FaceName::new(FaceKey::Form { feature: id, patch });
+        assert!(body.naming.find_face(&name).is_some(), "{name}");
+    }
+
+    // Saved as format_version 5 and read back as it was, rebuilding to the same volume.
+    let file = oxyde_format::PartFile {
+        kernel: Default::default(),
+        definition: part.definition(),
+        ..oxyde_format::PartFile::new()
+    };
+    assert_eq!(oxyde_format::part_version(&file.definition), 5);
+    let bytes = oxyde_format::write_part(std::io::Cursor::new(Vec::new()), &file)
+        .unwrap()
+        .into_inner();
+    let loaded = oxyde_format::read_part(std::io::Cursor::new(bytes)).unwrap();
+    assert_eq!(loaded.definition.features, file.definition.features);
+    let mut reloaded = Part::from_definition(loaded.definition).unwrap();
+    reloaded.rebuild(&mut kernel);
+    assert_all_ok(&reloaded);
+    let again = kernel
+        .volume(reloaded.body().unwrap().solids[0].shape)
+        .unwrap();
+    assert!((again - volume).abs() < 1e-9 * volume);
+}
+
+#[test]
+fn a_broken_cage_fails_its_feature_with_a_message() {
+    use oxyde_model::{FeatureKind, FeatureStatus, Form, Part};
+    let mut kernel = OcctKernel::new();
+    let mut part = Part::new();
+    let mut cage = Cage::box_cage([10.0; 3], [1, 1, 1]);
+    cage.faces.pop();
+    part.add_feature(FeatureKind::Form(Form { cage }));
+    part.rebuild(&mut kernel);
+    match &part.timeline()[0].status {
+        FeatureStatus::Error(message) => assert!(message.contains("open"), "{message}"),
+        other => panic!("{other:?}"),
+    }
+    assert!(part.body().is_none());
+}

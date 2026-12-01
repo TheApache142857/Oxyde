@@ -72,8 +72,8 @@ pub use expression::{BinaryOp, Expr, Function, GlobalId, Operand, ValueOf};
 pub use feature::{
     AxisRef, BodyId, ChamferShape, CircularPattern, Combine, CombineOp, CurveRef, EdgeBlend,
     Extrude, ExtrudeExtent, ExtrudeOp, Feature, FeatureId, FeatureKind, FeatureParameter, FileData,
-    Hole, HoleKind, Import, LinearPattern, Loft, Mirror, PatternDirection, PlaneRef, PointRef,
-    RefAxis, RefPlane, Revolve, RevolveAxis, Shell, Sketch, SketchPlane, StandardAxis,
+    Form, Hole, HoleKind, Import, LinearPattern, Loft, Mirror, PatternDirection, PlaneRef,
+    PointRef, RefAxis, RefPlane, Revolve, RevolveAxis, Shell, Sketch, SketchPlane, StandardAxis,
     StandardPlane, Sweep,
 };
 pub use finish::{Finish, FinishParams};
