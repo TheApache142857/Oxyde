@@ -973,21 +973,21 @@ mod tests {
     #[test]
     fn the_window_server_hears_its_bridge_only() {
         let server = WindowServer::start(None).unwrap();
-        // A stranger, with the wrong token.
+        // A stranger, with the wrong token. The window may close its connection as soon as it
+        // reads the hello, so a write after that can fail (connection reset): that is the
+        // window refusing it, and what is checked is that its ping never comes through.
         {
             let mut stranger = TcpStream::connect(&server.address).unwrap();
-            writeln!(
+            let _ = writeln!(
                 stranger,
                 "{}",
                 json!({ oxyde_mcp::window::HELLO_KEY: "wrong" })
-            )
-            .unwrap();
-            writeln!(
+            );
+            let _ = writeln!(
                 stranger,
                 "{}",
                 json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" })
-            )
-            .unwrap();
+            );
         }
         let (address, token) = (server.address.clone(), server.token.clone());
         let bridge = std::thread::spawn(move || {
