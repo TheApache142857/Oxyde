@@ -25,7 +25,9 @@
 //! into tetrahedra and solves it on a thread of its own (`oxyde_sim`), then the viewport
 //! shows the von Mises stress, the first principal stress, the displacement or the factor
 //! of safety on the deformed model, in colour bands with a legend. *Mesh* shows the mesh
-//! alone.
+//! alone. The panel goes between the model (set up), the mesh and the results, which stay;
+//! a section cuts the results or the mesh open by a plane (`oxyde_sim::section`), and
+//! probes placed by clicking on the results read them at points.
 //!
 //! The surfaces handed to the mesher are made on the UI thread when the model changes
 //! (the kernel is not shared), labelled by face, so that fixtures and loads held by
@@ -1440,6 +1442,100 @@ impl SimulationView {
             prefs_dirty: dirty,
             ..SimulationView::default()
         };
+    }
+
+    /// What the viewport shows of the open study: the mesh when it has no results.
+    pub(crate) fn view(&self) -> SimView {
+        let solved = self.done.as_ref().is_some_and(Done::solved);
+        match (self.show_plot, self.view_mesh || !solved) {
+            (false, _) => SimView::Model,
+            (true, true) => SimView::Mesh,
+            (true, false) => SimView::Results,
+        }
+    }
+
+    /// Shows the model with its fixtures and loads, the mesh, or the results; the results
+    /// stay. Probing stops away from the results.
+    pub(crate) fn set_view(&mut self, view: SimView) {
+        self.show_plot = view != SimView::Model;
+        self.view_mesh = view == SimView::Mesh;
+        if view != SimView::Results {
+            self.probing = false;
+        }
+    }
+
+    /// Whether the mesh last made is of the model at `revision` (an assembly's or not)
+    /// with the study's mesh settings as they are now.
+    fn mesh_is_current(&self, revision: u64, assembly: bool) -> bool {
+        self.done.as_ref().is_some_and(|d| {
+            d.revision == revision
+                && d.assembly == assembly
+                && self.meshed_with == Some((d.id, self.study.mesh))
+        })
+    }
+
+    /// The plot shown that probes read: a result, not the mesh alone, a topology shape or
+    /// a flow's plots.
+    fn probed_plot(&self) -> Option<PlotChoice> {
+        self.shown?
+            .plot
+            .filter(|p| *p != PlotChoice::Shape && !p.is_flow())
+    }
+
+    /// What each probe reads on the plot shown. New results take the probes of the old
+    /// ones away.
+    fn refresh_probe_readings(&mut self) {
+        self.probe_readings.clear();
+        let Some(done) = self.done.as_ref() else {
+            self.probes.clear();
+            return;
+        };
+        if self.probes_of != Some(done.id) {
+            self.probes.clear();
+            self.probes_of = Some(done.id);
+        }
+        let (Some(plot), Some(key)) = (self.probed_plot(), self.shown) else {
+            return;
+        };
+        if self.probes.is_empty() {
+            return;
+        }
+        let positions = plot_positions(done, key.scale, key.frame);
+        let values = done.values(plot, key.frame);
+        self.probe_readings = self
+            .probes
+            .iter()
+            .map(|p| ProbeReading {
+                at: p.probe.position(&positions),
+                value: Some(p.probe.value(&values)),
+            })
+            .collect();
+    }
+
+    /// A probe where the ray from `origin` along `direction` meets the plot shown: its
+    /// number, its value and the plot's unit; `None` when the ray misses the plot or the
+    /// plot is not one probes read.
+    fn place_probe(
+        &mut self,
+        origin: [f64; 3],
+        direction: [f64; 3],
+    ) -> Option<(u32, f64, &'static str)> {
+        let plot = self.probed_plot()?;
+        let key = self.shown?;
+        let done = self.done.as_ref()?;
+        let positions = plot_positions(done, key.scale, key.frame);
+        let section = key.section.and_then(|s| plot_section(&done.mesh, s));
+        let probe = oxyde_sim::probe(&done.mesh, &positions, origin, direction, section.as_ref())?;
+        let value = probe.value(&done.values(plot, key.frame));
+        let id = done.id;
+        if self.probes_of != Some(id) {
+            self.probes.clear();
+            self.probes_of = Some(id);
+        }
+        let number = self.probes.iter().map(|p| p.number).max().unwrap_or(0) + 1;
+        self.probes.push(ProbePoint { number, probe });
+        self.refresh_probe_readings();
+        Some((number, value, plot.unit()))
     }
 }
 
@@ -2955,38 +3051,9 @@ impl OxydeApp {
     }
 
     /// What each probe reads on the plot shown, made again when the plot or the probes
-    /// change. New results take the probes of the old ones away.
+    /// change.
     fn refresh_probe_readings(&mut self) {
-        let sim = &mut self.simulation;
-        sim.probe_readings.clear();
-        let Some(done) = sim.done.as_ref() else {
-            sim.probes.clear();
-            return;
-        };
-        if sim.probes_of != Some(done.id) {
-            sim.probes.clear();
-            sim.probes_of = Some(done.id);
-        }
-        let Some(key) = sim.shown else {
-            return;
-        };
-        // Probes read a result: none on the mesh alone, a topology shape or a flow's plots.
-        let Some(plot) = key.plot.filter(|p| *p != PlotChoice::Shape && !p.is_flow()) else {
-            return;
-        };
-        if sim.probes.is_empty() {
-            return;
-        }
-        let positions = plot_positions(done, key.scale, key.frame);
-        let values = done.values(plot, key.frame);
-        sim.probe_readings = sim
-            .probes
-            .iter()
-            .map(|p| ProbeReading {
-                at: p.probe.position(&positions),
-                value: Some(p.probe.value(&values)),
-            })
-            .collect();
+        self.simulation.refresh_probe_readings();
     }
 
     /// A click on the results while probing: a probe where it lands. Whether the click
@@ -2995,73 +3062,36 @@ impl OxydeApp {
         if output.clicked.is_none() || !self.simulation.probing || !self.simulation_active() {
             return false;
         }
-        let Some(key) = self.simulation.shown else {
+        if self.simulation.probed_plot().is_none() {
             return false;
-        };
-        let Some(plot) = key.plot.filter(|p| *p != PlotChoice::Shape && !p.is_flow()) else {
-            return false;
-        };
+        }
         let Some(pointer) = output.response.interact_pointer_pos() else {
             return false;
         };
         let (origin, direction) = self.viewport.ray_at(pointer, output);
-        let Some(done) = self.simulation.done.as_ref() else {
-            return false;
+        self.status = match self.simulation.place_probe(origin, direction) {
+            Some((number, value, unit)) => format!("P{number}: {}", probe_text(value, unit)),
+            None => "A probe goes on the model: click on the plot".to_owned(),
         };
-        let positions = plot_positions(done, key.scale, key.frame);
-        let section = key.section.and_then(|s| plot_section(&done.mesh, s));
-        let Some(probe) =
-            oxyde_sim::probe(&done.mesh, &positions, origin, direction, section.as_ref())
-        else {
-            self.status = "A probe goes on the model: click on the plot".to_owned();
-            return true;
-        };
-        let value = probe.value(&done.values(plot, key.frame));
-        let id = done.id;
-        let sim = &mut self.simulation;
-        if sim.probes_of != Some(id) {
-            sim.probes.clear();
-            sim.probes_of = Some(id);
-        }
-        let number = sim.probes.iter().map(|p| p.number).max().unwrap_or(0) + 1;
-        sim.probes.push(ProbePoint { number, probe });
-        self.status = format!("P{number}: {}", probe_text(value, plot.unit()));
-        self.refresh_probe_readings();
         true
     }
 
     /// What the viewport shows of the open study.
     pub(crate) fn sim_view(&self) -> SimView {
-        let solved = self.simulation.done.as_ref().is_some_and(Done::solved);
-        match (
-            self.simulation.show_plot,
-            self.simulation.view_mesh || !solved,
-        ) {
-            (false, _) => SimView::Model,
-            (true, true) => SimView::Mesh,
-            (true, false) => SimView::Results,
-        }
+        self.simulation.view()
     }
 
-    /// Shows the model with its fixtures and loads, the mesh, or the results. Probing
-    /// stops away from the results.
     pub(crate) fn set_sim_view(&mut self, view: SimView) {
-        self.simulation.show_plot = view != SimView::Model;
-        self.simulation.view_mesh = view == SimView::Mesh;
-        if view != SimView::Results {
-            self.simulation.probing = false;
-        }
+        self.simulation.set_view(view);
     }
 
     /// *Mesh*: the mesh already made, when the model and the mesh settings are as they
     /// were for it; else a new one.
     fn mesh_or_show(&mut self) {
-        let made = self.simulation.done.as_ref().is_some_and(|d| {
-            d.revision == self.document_revision()
-                && d.assembly == self.asm.is_some()
-                && self.simulation.meshed_with == Some((d.id, self.simulation.study.mesh))
-        });
-        if made {
+        if self
+            .simulation
+            .mesh_is_current(self.document_revision(), self.asm.is_some())
+        {
             self.set_sim_view(SimView::Mesh);
         } else {
             self.run_simulation(RunMode::Mesh);
@@ -7146,6 +7176,158 @@ mod tests {
             "{why}"
         );
         assert!(why.contains("Preferences › Simulation"), "{why}");
+    }
+
+    /// A steady thermal study of a 10 × 1 × 1 mm box along X whose temperature is x, °C.
+    fn warm_bar() -> Done {
+        let mesh = TetMesh::structured_box([0.0; 3], [10.0, 1.0, 1.0], [5, 1, 1]);
+        let temperature: Vec<f64> = mesh.nodes.iter().map(|p| p[0]).collect();
+        let mut done = Done::for_test(mesh, StudyType::Thermal, None);
+        done.id = 7;
+        done.thermal = Some(ThermalResults {
+            heat_flux: vec![[0.0; 3]; temperature.len()],
+            temperature,
+            frames: Vec::new(),
+            iterations: 0,
+            residual: 0.0,
+            nonlinear_iterations: 0,
+        });
+        done
+    }
+
+    /// The tab showing `done`'s temperatures, cut open by `section`.
+    fn showing(done: Done, section: Option<(CutAxis, f64, bool)>) -> SimulationView {
+        let shown = PlotKey {
+            id: done.id,
+            plot: Some(PlotChoice::Temperature),
+            scale: 0.0,
+            bands: 8,
+            show_mesh: false,
+            frame: None,
+            cut: None,
+            section,
+            threshold: 0.0,
+            smooth: false,
+            ghost: false,
+        };
+        SimulationView {
+            done: Some(done),
+            show_plot: true,
+            shown: Some(shown),
+            ..SimulationView::default()
+        }
+    }
+
+    #[test]
+    fn the_view_goes_between_the_model_the_mesh_and_the_results_and_keeps_them() {
+        assert_eq!(SimulationView::default().view(), SimView::Model);
+        let mut sim = showing(warm_bar(), None);
+        assert_eq!(sim.view(), SimView::Results);
+        sim.probing = true;
+        sim.set_view(SimView::Mesh);
+        assert_eq!(sim.view(), SimView::Mesh);
+        assert!(!sim.probing, "probes go on results only");
+        sim.set_view(SimView::Model);
+        assert_eq!(sim.view(), SimView::Model);
+        assert!(
+            sim.done.as_ref().is_some_and(Done::solved),
+            "the results stay"
+        );
+        sim.set_view(SimView::Results);
+        assert_eq!(sim.view(), SimView::Results);
+        // A mesh without results shows as the mesh.
+        let mesh = TetMesh::structured_box([0.0; 3], [1.0; 3], [1, 1, 1]);
+        let mut meshed = SimulationView {
+            done: Some(Done::for_test(mesh, StudyType::Static, None)),
+            show_plot: true,
+            ..SimulationView::default()
+        };
+        assert_eq!(meshed.view(), SimView::Mesh);
+        meshed.set_view(SimView::Model);
+        assert_eq!(meshed.view(), SimView::Model);
+    }
+
+    #[test]
+    fn the_mesh_made_is_shown_again_only_for_the_same_model_and_settings() {
+        let mut sim = showing(warm_bar(), None);
+        assert!(!sim.mesh_is_current(0, false), "no settings recorded");
+        sim.meshed_with = Some((7, sim.study.mesh));
+        assert!(sim.mesh_is_current(0, false));
+        assert!(!sim.mesh_is_current(1, false), "the model changed");
+        assert!(!sim.mesh_is_current(0, true), "an assembly's");
+        sim.study.mesh.density = 0.8;
+        assert!(!sim.mesh_is_current(0, false), "other mesh settings");
+        sim.meshed_with = Some((8, sim.study.mesh));
+        assert!(!sim.mesh_is_current(0, false), "another run's settings");
+    }
+
+    #[test]
+    fn a_probe_reads_the_results_where_it_is_placed() {
+        let mut sim = showing(warm_bar(), None);
+        // Down onto the top face at x = 3: 3 °C.
+        let (number, value, unit) = sim.place_probe([3.0, 0.5, 5.0], [0.0, 0.0, -1.0]).unwrap();
+        assert_eq!((number, unit), (1, "°C"));
+        assert!((value - 3.0).abs() < 1e-9, "{value}");
+        let reading = sim.probe_readings[0];
+        assert!((reading.value.unwrap() - 3.0).abs() < 1e-9);
+        assert!((reading.at[0] - 3.0).abs() < 1e-9 && (reading.at[2] - 1.0).abs() < 1e-9);
+        let (second, ..) = sim.place_probe([8.0, 0.5, 5.0], [0.0, 0.0, -1.0]).unwrap();
+        assert_eq!(second, 2);
+        // Beside the bar: no probe.
+        assert!(sim.place_probe([3.0, 5.0, 5.0], [0.0, 0.0, -1.0]).is_none());
+        assert_eq!(sim.probes.len(), 2);
+        assert_eq!(sim.probe_readings.len(), 2);
+        // The mesh alone has nothing to read.
+        let shown = sim.shown;
+        sim.shown = shown.map(|k| PlotKey { plot: None, ..k });
+        assert!(sim.place_probe([3.0, 0.5, 5.0], [0.0, 0.0, -1.0]).is_none());
+        sim.refresh_probe_readings();
+        assert!(sim.probe_readings.is_empty() && sim.probes.len() == 2);
+        // New results take the old probes away.
+        sim.shown = shown;
+        if let Some(d) = sim.done.as_mut() {
+            d.id = 8;
+        }
+        sim.refresh_probe_readings();
+        assert!(sim.probes.is_empty());
+    }
+
+    #[test]
+    fn a_probe_reads_the_inside_on_a_section() {
+        let mut sim = showing(warm_bar(), Some((CutAxis::X, 0.5, false)));
+        // Along −X from beyond the end: the cut at x = 5, not the end at x = 10.
+        let (_, value, _) = sim.place_probe([20.0, 0.4, 0.3], [-1.0, 0.0, 0.0]).unwrap();
+        assert!((value - 5.0).abs() < 1e-9, "{value}");
+        // Flipped, the side beyond the plane is kept: the end at x = 10.
+        let mut flipped = showing(warm_bar(), Some((CutAxis::X, 0.5, true)));
+        let (_, value, _) = flipped
+            .place_probe([20.0, 0.4, 0.3], [-1.0, 0.0, 0.0])
+            .unwrap();
+        assert!((value - 10.0).abs() < 1e-9, "{value}");
+    }
+
+    #[test]
+    fn the_section_plane_sits_across_the_mesh_and_flips() {
+        let mesh = TetMesh::structured_box([0.0, -2.0, 0.0], [10.0, 2.0, 1.0], [5, 2, 1]);
+        let s = plot_section(&mesh, (CutAxis::X, 0.25, false)).unwrap();
+        assert_eq!((s.origin[0], s.normal), (2.5, [1.0, 0.0, 0.0]));
+        let s = plot_section(&mesh, (CutAxis::Y, 0.75, true)).unwrap();
+        assert_eq!((s.origin[1], s.normal), (1.0, [0.0, -1.0, 0.0]));
+        assert!(plot_section(&TetMesh::default(), (CutAxis::Z, 0.5, false)).is_none());
+        // Preferences saved before sections have none.
+        let partial: SimulationPrefs = serde_json::from_str(r#"{ "bands": 8 }"#).unwrap();
+        assert!(!partial.section && !partial.section_flip);
+        assert_eq!(
+            (partial.section_axis, partial.section_position),
+            (CutAxis::Z, 0.5)
+        );
+    }
+
+    #[test]
+    fn a_probe_label_reads_like_the_legend() {
+        assert_eq!(probe_text(3.0, "MPa"), "3 MPa");
+        assert_eq!(probe_text(f64::INFINITY, ""), "∞");
+        assert_eq!(probe_text(f64::NAN, "°C"), "—");
     }
 
     #[test]

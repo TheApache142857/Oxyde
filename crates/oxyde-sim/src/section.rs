@@ -17,7 +17,7 @@
 // sized here.
 #![allow(clippy::indexing_slicing)]
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use oxyde_generative::math::{V3, cross, dot, lerp, norm, normalize, sub};
 
@@ -365,13 +365,13 @@ pub fn section_edges(mesh: &TetMesh, positions: &[V3], section: &Section) -> Vec
     let d = |n: u32| distances.get(n as usize).copied().unwrap_or(0.0);
     let at = |c: Corner| c.position(positions).map(|v| v as f32);
     let mut out = Vec::new();
-    let mut seen: HashMap<(u32, u32), ()> = HashMap::new();
+    let mut seen: HashSet<(u32, u32)> = HashSet::new();
     for f in &mesh.facets {
         let corners = mesh.facet_corners(f);
         let middles = mesh.facet_edge_nodes(f);
         for k in 0..3 {
             let (a, b) = (corners[k], corners[(k + 1) % 3]);
-            if seen.insert((a.min(b), a.max(b)), ()).is_some() {
+            if !seen.insert((a.min(b), a.max(b))) {
                 continue;
             }
             let nodes = match middles {
@@ -406,7 +406,9 @@ pub fn section_edges(mesh: &TetMesh, positions: &[V3], section: &Section) -> Vec
     }
     // The cut's outline, element by element: straight-sided elements are cut along their
     // corners' edges, and each line between two elements once.
-    let mut drawn: HashMap<((u32, u32), (u32, u32)), ()> = HashMap::new();
+    // Each end of a line is a node, or the point between two nodes.
+    type End = (u32, u32);
+    let mut drawn: HashSet<(End, End)> = HashSet::new();
     let end = |c: Corner| match c {
         Corner::Node(n) => (n, n),
         Corner::Between(a, b, _) => (a, b),
@@ -419,7 +421,7 @@ pub fn section_edges(mesh: &TetMesh, positions: &[V3], section: &Section) -> Vec
         for k in 0..outline.len() {
             let (p, q) = (outline[k], outline[(k + 1) % outline.len()]);
             let (ep, eq) = (end(p), end(q));
-            if ep == eq || drawn.insert((ep.min(eq), ep.max(eq)), ()).is_some() {
+            if ep == eq || !drawn.insert((ep.min(eq), ep.max(eq))) {
                 continue;
             }
             out.push(vec![at(p), at(q)]);
