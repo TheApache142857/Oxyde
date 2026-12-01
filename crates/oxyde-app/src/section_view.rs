@@ -1,9 +1,11 @@
 //! Evaluate › Section View: the model cut open by a plane, to look inside it, as
-//! SolidWorks' Section View. The cut is made for real by the kernel (every solid minus a
-//! half-space), so what is shown is the true section: the cut faces are coloured, and
-//! their area is given. It is a way of looking, not a feature: the model is unchanged,
-//! nothing can be picked while the section is shown, and closing the window puts the
-//! model back.
+//! SolidWorks' Section View. The cut is made from the display mesh (`section_mesh.rs`):
+//! it follows the slider on a model of any size, true to the picture. *Exact* makes it
+//! for real with the kernel instead (every solid minus a half-space) once the slider is
+//! let go of: the true section, its faces and its area, a boolean per solid the plane goes
+//! through. The cut faces are coloured, and their area is given. It is a way of looking,
+//! not a feature: the model is unchanged, nothing can be picked while the section is
+//! shown, and closing the window puts the model back.
 //!
 //! Works in a part and in an assembly (every part shown, where it sits). The plane is one
 //! of the three standard planes, or a flat face selected before the window was opened
@@ -17,13 +19,14 @@
 //! the part files are cut on every core at once, as they are rebuilt when it opens
 //! ([`Kernel::open_worker`]).
 
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use eframe::egui::{self, RichText};
 use oxyde_assembly::{Placement, Primitive};
 use oxyde_geom::{Plane, Point3, Transform, Vec3};
-use oxyde_kernel::{BooleanOp, FaceSource, Kernel, Mesh, ShapeHandle, SurfaceKind};
+use oxyde_kernel::{BooleanOp, FaceMesh, FaceSource, Kernel, Mesh, ShapeHandle, SurfaceKind};
 use oxyde_model::{Appearance, Body, Part, Solid, StandardPlane};
 use oxyde_render::{Material as RenderMaterial, Scene, TextureRef};
 
@@ -73,6 +76,8 @@ pub struct SectionSettings {
     /// Colour the faces the cut makes, rather than drawing them like the rest.
     pub color_caps: bool,
     pub cap_color: [u8; 3],
+    /// Cut with the kernel, once the slider is let go of, rather than from the display mesh.
+    pub exact: bool,
 }
 
 impl Default for SectionSettings {
@@ -83,11 +88,23 @@ impl Default for SectionSettings {
             flip: false,
             color_caps: true,
             cap_color: [214, 96, 70],
+            exact: false,
         }
     }
 }
 
 impl SectionSettings {
+    /// The settings the cut depends on: any other change (the cut faces' colour) only
+    /// colours the faces again.
+    fn cut_key(&self) -> (SectionBase, u64, bool, bool) {
+        (
+            self.plane.clone(),
+            self.offset.to_bits(),
+            self.flip,
+            self.exact,
+        )
+    }
+
     /// The section plane: the base plane moved by `offset`, its normal pointing to the
     /// half that is removed.
     pub fn section_plane(&self) -> Plane {
@@ -105,6 +122,17 @@ impl SectionSettings {
     }
 }
 
+/// The looks of a section's faces, the textures they use, and each cut face with its look
+/// when it is not coloured.
+type Looks = (
+    Vec<RenderMaterial>,
+    Vec<TextureRef>,
+    Vec<(usize, RenderMaterial)>,
+);
+
+/// One solid's faces and edges in its body's display mesh.
+type SolidMesh<'m> = (&'m [FaceMesh], &'m [Vec<[f32; 3]>]);
+
 /// What a section computed.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SectionReport {
@@ -114,6 +142,11 @@ pub struct SectionReport {
     pub cut: usize,
     pub solids: usize,
     pub took: f64,
+    /// Cut with the kernel: the area is the true one, else it is the display mesh's.
+    pub exact: bool,
+    /// Outlines of the cut that did not close (a display mesh with gaps): nothing is
+    /// filled inside them.
+    pub open: usize,
 }
 
 /// The Section View window, while it is open.
@@ -124,6 +157,14 @@ pub struct SectionView {
     face: Option<SectionBase>,
     /// The settings and document revision the viewport shows the section of.
     shown: Option<(SectionSettings, u64)>,
+    /// The section's faces' looks as shown (the context of an edit in place included),
+    /// and each cut face with its look when it is not coloured: a new colour changes
+    /// these, without cutting again.
+    looks: Option<Looks>,
+    /// A part's display mesh, at the document revision and precision it was made at.
+    part_mesh: Option<(u64, u64, Mesh)>,
+    /// The boxes around an assembly's solids, at the revision they were measured at.
+    solid_bounds: Option<(u64, SolidBounds)>,
     /// Where the model is along the plane's normal, for the slider.
     range: Option<(f64, f64)>,
     /// The boxes around the model, at the document revision they were measured at.
@@ -138,6 +179,9 @@ impl SectionView {
             settings: SectionSettings::default(),
             face: None,
             shown: None,
+            looks: None,
+            part_mesh: None,
+            solid_bounds: None,
             range: None,
             bounds: None,
             report: None,
@@ -314,6 +358,8 @@ struct Piece {
     faces: Vec<PieceFace>,
     /// Area of its cut faces, mm²; 0 when the plane misses it.
     cap_area: f64,
+    /// Outlines of its cut that did not close.
+    open: usize,
 }
 
 /// The half-space on the side `plane`'s normal points to, as a box big enough to hold
@@ -337,33 +383,117 @@ fn whole_piece<K: Kernel>(
     placed: &Placed,
     solid: &Solid,
 ) -> Result<Piece, String> {
+    if let Some(piece) = displayed(unit, placed).and_then(|m| whole_from(placed, solid, m)) {
+        return Ok(piece);
+    }
+    let mesh = kernel
+        .tessellate(solid.shape, unit.deflection)
+        .map_err(|e| e.to_string())?;
+    Ok(whole(placed, solid, mesh))
+}
+
+/// The display mesh of a unit's body at one place, when it is laid out as the body's
+/// topology (a face and an edge each, in order).
+fn displayed<'a>(unit: &Unit, placed: &Placed<'a>) -> Option<&'a Mesh> {
     let topology = &unit.body.topology;
-    let range = |r: &Range<u32>| r.start as usize..r.end as usize;
-    let shown = placed
+    placed
         .mesh
         .filter(|m| m.faces.len() == topology.faces.len() && m.edges.len() == topology.edges.len())
-        .and_then(|m| {
-            Some(Mesh {
-                faces: m.faces.get(range(&solid.faces))?.to_vec(),
-                edges: m.edges.get(range(&solid.edges))?.to_vec(),
-            })
-        });
-    let mesh = match shown {
-        Some(mesh) => mesh,
-        None => kernel
-            .tessellate(solid.shape, unit.deflection)
-            .map_err(|e| e.to_string())?,
-    };
+}
+
+/// The faces and edges of one solid in its body's display mesh.
+fn solid_mesh<'m>(mesh: &'m Mesh, solid: &Solid) -> Option<SolidMesh<'m>> {
+    let range = |r: &Range<u32>| r.start as usize..r.end as usize;
+    Some((
+        mesh.faces.get(range(&solid.faces))?,
+        mesh.edges.get(range(&solid.edges))?,
+    ))
+}
+
+/// A solid the plane misses, as its body's display mesh `mesh` shows it.
+fn whole_from(placed: &Placed, solid: &Solid, mesh: &Mesh) -> Option<Piece> {
+    let (faces, edges) = solid_mesh(mesh, solid)?;
+    Some(whole(
+        placed,
+        solid,
+        Mesh {
+            faces: faces.to_vec(),
+            edges: edges.to_vec(),
+        },
+    ))
+}
+
+/// A solid shown whole, meshed as `mesh` (a face per face of the solid, in order).
+fn whole(placed: &Placed, solid: &Solid, mesh: Mesh) -> Piece {
     let faces = (0..mesh.faces.len() as u32)
         .map(|i| PieceFace::Of(Some(solid.faces.start + i)))
         .collect();
-    Ok(Piece {
+    Piece {
         placement: placed.placement,
         own: placed.own.clone(),
         mesh,
         faces,
         cap_area: 0.0,
+        open: 0,
+    }
+}
+
+/// A solid the plane goes through, cut from its body's display mesh `mesh` at one place,
+/// `plane` in the body's coordinates; `None` when nothing of it is left.
+fn mesh_piece(placed: &Placed, solid: &Solid, mesh: &Mesh, plane: &Plane) -> Option<Piece> {
+    let (faces, edges) = solid_mesh(mesh, solid)?;
+    let (o, n) = (plane.origin, plane.normal);
+    let cut = crate::section_mesh::cut_mesh(faces, edges, [o.x, o.y, o.z], [n.x, n.y, n.z]);
+    let mut out = Mesh {
+        faces: Vec::new(),
+        edges: cut.edges,
+    };
+    let mut kinds = Vec::new();
+    for (i, face) in cut.faces.into_iter().enumerate() {
+        if !face.triangles.is_empty() {
+            out.faces.push(face);
+            kinds.push(PieceFace::Of(Some(solid.faces.start + i as u32)));
+        }
+    }
+    if !cut.cap.triangles.is_empty() {
+        out.faces.push(cut.cap);
+        kinds.push(PieceFace::Cap);
+    }
+    if out.faces.is_empty() {
+        return None;
+    }
+    Some(Piece {
+        placement: placed.placement,
+        own: placed.own.clone(),
+        mesh: out,
+        faces: kinds,
+        cap_area: cut.cap_area,
+        open: cut.open,
     })
+}
+
+/// Every piece of a unit cut from its display meshes, as [`cut_unit`] cuts it with the
+/// kernel; `None` when a place has no display mesh to cut.
+fn mesh_cut_unit(plane: &Plane, unit: &Unit) -> Option<Vec<Piece>> {
+    let mut out = Vec::new();
+    for placed in &unit.copies {
+        let mesh = displayed(unit, placed)?;
+        let local = plane.transformed(&placed.placement.inverse().transform());
+        for (i, solid) in unit.body.solids.iter().enumerate() {
+            let side = unit
+                .bounds
+                .get(i)
+                .copied()
+                .flatten()
+                .map_or(Side::Through, |b| side_of(&local, b));
+            match side {
+                Side::Removed => {}
+                Side::Kept => out.extend(whole_from(placed, solid, mesh)),
+                Side::Through => out.extend(mesh_piece(placed, solid, mesh, &local)),
+            }
+        }
+    }
+    Some(out)
 }
 
 /// A solid the plane goes through, cut by `tool` (in the body's coordinates) and meshed;
@@ -420,6 +550,7 @@ fn cut_piece<K: Kernel>(
         mesh,
         faces,
         cap_area,
+        open: 0,
     }))
 }
 
@@ -538,6 +669,114 @@ fn cut_units<K: Kernel>(
         .into_iter()
         .map(|r| r.unwrap_or_else(|| Err("the solid could not be cut".to_owned())))
         .collect()
+}
+
+/// The boxes around the solids of each part file of an assembly, by the part's address:
+/// from its display mesh, grown by the mesh's deflection. They change only with the
+/// assembly, so they are measured once per revision.
+type SolidBounds = HashMap<usize, Vec<Option<(Point3, Point3)>>>;
+
+fn assembly_solid_bounds(doc: &crate::assembly::AssemblyDoc) -> SolidBounds {
+    let mut out = SolidBounds::new();
+    for (_, _, loaded) in doc.leaves(&doc.assembly) {
+        let Some(body) = loaded.part.body() else {
+            continue;
+        };
+        let key = std::ptr::from_ref(&loaded.part) as usize;
+        if out.contains_key(&key) {
+            continue;
+        }
+        let margin = oxyde_render::mesh_deflection(&body.topology, doc.mesh_fraction);
+        let bounds = body
+            .solids
+            .iter()
+            .map(|s| {
+                loaded
+                    .mesh
+                    .as_ref()
+                    .and_then(|m| mesh_solid_bounds(m, body, s, margin))
+            })
+            .collect();
+        out.insert(key, bounds);
+    }
+    out
+}
+
+/// The units of an assembly: every part file with the places it is shown at, the boxes
+/// around its solids (`bounds`, else none), and the display precision `fraction` for the
+/// faces a cut makes.
+fn assembly_units<'a>(
+    doc: &'a crate::assembly::AssemblyDoc,
+    fraction: f64,
+    bounds: &SolidBounds,
+) -> Vec<Unit<'a>> {
+    let mut units: Vec<Unit> = Vec::new();
+    let mut unit_of: HashMap<usize, usize> = HashMap::new();
+    for (occurrence, placement, loaded) in doc.leaves(&doc.assembly) {
+        let Some(body) = loaded.part.body() else {
+            continue;
+        };
+        let placed = Placed {
+            placement,
+            mesh: loaded.mesh.as_ref(),
+            own: doc
+                .occurrence_appearance(&doc.assembly, &occurrence)
+                .cloned(),
+        };
+        let key = std::ptr::from_ref(&loaded.part) as usize;
+        if let Some(unit) = unit_of.get(&key).and_then(|&i| units.get_mut(i)) {
+            unit.copies.push(placed);
+            continue;
+        }
+        unit_of.insert(key, units.len());
+        units.push(Unit {
+            part: &loaded.part,
+            body,
+            bounds: bounds
+                .get(&key)
+                .cloned()
+                .unwrap_or_else(|| vec![None; body.solids.len()]),
+            deflection: oxyde_render::mesh_deflection(&body.topology, fraction),
+            copies: vec![placed],
+        });
+    }
+    units
+}
+
+/// [`mesh_cut_unit`] of every unit, shared out between the calling thread and one more
+/// per further core: the display meshes are the threads' to read, no kernel is used. The
+/// results are in unit order.
+fn mesh_cut_units(plane: &Plane, units: &[Unit]) -> Vec<Option<Vec<Piece>>> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |n| n.get())
+        .min(units.len());
+    let next = AtomicUsize::new(0);
+    let work = || {
+        let mut done = Vec::new();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(unit) = units.get(i) else {
+                break;
+            };
+            done.push((i, mesh_cut_unit(plane, unit)));
+        }
+        done
+    };
+    let mut results: Vec<Option<Vec<Piece>>> = units.iter().map(|_| None).collect();
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (1..threads).map(|_| scope.spawn(work)).collect();
+        let mut done = work();
+        for worker in workers {
+            // A worker that panicked leaves its units to the kernel.
+            done.extend(worker.join().unwrap_or_default());
+        }
+        for (i, pieces) in done {
+            if let Some(slot) = results.get_mut(i) {
+                *slot = pieces;
+            }
+        }
+    });
+    results
 }
 
 /// How far the half-space must reach from the plane's origin to cover the box.
@@ -845,6 +1084,13 @@ impl OxydeApp {
                             });
                         });
                         ui.end_row();
+                        ui.label("Cut");
+                        ui.checkbox(&mut s.exact, "Exact").on_hover_text(
+                            "Cut with the kernel once the slider is let go of: the true \
+                             faces and section area, slower on a big assembly. Off, the cut \
+                             is made from the model as it is drawn and follows the slider",
+                        );
+                        ui.end_row();
                     });
                 ui.add_space(6.0);
                 match (&view.report, &view.error) {
@@ -860,7 +1106,20 @@ impl OxydeApp {
                             .spacing([16.0, 4.0])
                             .show(ui, |ui| {
                                 ui.label("Section area");
-                                ui.label(RichText::new(format!("{:.2} mm²", r.area)).monospace());
+                                ui.label(
+                                    RichText::new(format!(
+                                        "{}{:.2} mm²",
+                                        if r.exact { "" } else { "≈ " },
+                                        r.area
+                                    ))
+                                    .monospace(),
+                                )
+                                .on_hover_text(if r.exact {
+                                    "The kernel's cut: the true area"
+                                } else {
+                                    "From the model as it is drawn, as close as the display's \
+                                     precision; Exact gives the true area"
+                                });
                                 ui.end_row();
                                 ui.label("Solids cut");
                                 ui.label(
@@ -873,6 +1132,18 @@ impl OxydeApp {
                                 .small()
                                 .weak(),
                         );
+                        if r.open > 0 {
+                            ui.label(
+                                RichText::new(format!(
+                                    "{} outline(s) of the cut do not close where the drawn \
+                                     model has gaps: nothing is filled inside them (Exact \
+                                     fills them)",
+                                    r.open
+                                ))
+                                .small()
+                                .weak(),
+                            );
+                        }
                     }
                     (None, None) => {
                         ui.label(RichText::new("Cutting…").weak());
@@ -892,11 +1163,20 @@ impl OxydeApp {
         }
         let plane = view.settings.section_plane();
         let revision = self.section_revision();
-        let dirty = self.section.as_ref().is_some_and(|v| {
-            v.shown
-                .as_ref()
-                .is_none_or(|(s, r)| *s != v.settings || *r != revision)
-        });
+        // A new plane cuts again; a new colour only colours the cut faces again.
+        let (dirty, recolour, exact) = match self.section.as_ref() {
+            Some(v) => {
+                let cut = v
+                    .shown
+                    .as_ref()
+                    .is_none_or(|(s, r)| s.cut_key() != v.settings.cut_key() || *r != revision);
+                let look = v.shown.as_ref().is_some_and(|(s, _)| {
+                    s.color_caps != v.settings.color_caps || s.cap_color != v.settings.cap_color
+                });
+                (cut, look && !cut, v.settings.exact)
+            }
+            None => (false, false, false),
+        };
         if look {
             // Face the kept half: look against the normal, from the removed side.
             self.viewport.look_at_plane(&plane);
@@ -905,13 +1185,15 @@ impl OxydeApp {
             self.close_section_view();
             return;
         }
-        // Cut once the slider is let go of: a boolean per solid is too slow to follow a
-        // drag on a big assembly.
+        // The display mesh's cut follows the slider; the kernel's waits for it to be let
+        // go of: a boolean per solid is too slow to follow a drag on a big assembly.
         let dragging = ctx.input(|i| i.pointer.any_down());
-        if dirty && !dragging && !self.busy() {
+        if dirty && !(exact && dragging) && !self.busy() {
             self.compute_section();
         } else if dirty {
             ctx.request_repaint();
+        } else if recolour {
+            self.recolour_section();
         }
     }
 
@@ -925,6 +1207,9 @@ impl OxydeApp {
         let plane = settings.section_plane();
         let fraction = self.mesh_fraction();
         let start = std::time::Instant::now();
+        if !settings.exact && self.asm.is_none() {
+            self.ensure_part_mesh(revision, fraction);
+        }
         let result = match self.section_bounds() {
             None => Err("there is no solid".to_owned()),
             Some(bounds) => {
@@ -938,13 +1223,16 @@ impl OxydeApp {
         };
         view.shown = Some((settings, revision));
         match result {
-            Ok((mesh, materials, textures, mut report)) => {
+            Ok((mesh, materials, textures, caps, mut report)) => {
                 report.took = took;
                 view.report = Some(report);
                 view.error = None;
                 let mut mesh = mesh;
                 let mut materials = materials;
                 self.add_context(&mut mesh, &mut materials);
+                if let Some(view) = self.section.as_mut() {
+                    view.looks = Some((materials.clone(), textures.clone(), caps));
+                }
                 let mut scene = Scene::from_mesh(&mesh);
                 scene.set_materials(materials, textures);
                 // Looked at, not picked: the faces are the cut's, not the model's.
@@ -964,6 +1252,58 @@ impl OxydeApp {
         }
     }
 
+    /// The part's display mesh for cutting, made once per document revision and display
+    /// precision: the kernel keeps the triangulation it made for the display, so this is
+    /// quick, and the slider moves without it.
+    fn ensure_part_mesh(&mut self, revision: u64, fraction: f64) {
+        let current = self
+            .section
+            .as_ref()
+            .and_then(|v| v.part_mesh.as_ref())
+            .is_some_and(|(r, f, _)| *r == revision && *f == fraction.to_bits());
+        if current {
+            return;
+        }
+        let mesh = self
+            .doc
+            .part
+            .body()
+            .and_then(|body| crate::app::tessellate_bodies(&self.kernel, body, fraction).ok());
+        if let Some(view) = self.section.as_mut() {
+            view.part_mesh = mesh.map(|m| (revision, fraction.to_bits(), m));
+        }
+    }
+
+    /// The cut faces coloured again (or not) without cutting again.
+    fn recolour_section(&mut self) {
+        let Some(view) = self.section.as_mut() else {
+            return;
+        };
+        let Some((materials, textures, caps)) = view.looks.as_mut() else {
+            return;
+        };
+        let s = &view.settings;
+        let cap = RenderMaterial {
+            color: Some(s.cap_color),
+            ..RenderMaterial::default()
+        };
+        for (i, plain) in caps.iter() {
+            if let Some(m) = materials.get_mut(*i) {
+                *m = if s.color_caps {
+                    cap.clone()
+                } else {
+                    plain.clone()
+                };
+            }
+        }
+        let (materials, textures) = (materials.clone(), textures.clone());
+        if let Some((shown, _)) = view.shown.as_mut() {
+            shown.color_caps = s.color_caps;
+            shown.cap_color = s.cap_color;
+        }
+        self.viewport.set_materials(materials, textures);
+    }
+
     /// Every solid of the document against `plane` (in world coordinates, its normal to
     /// the removed half), as one mesh with a material per face, and the report.
     #[allow(clippy::type_complexity)]
@@ -973,49 +1313,36 @@ impl OxydeApp {
         reach: f64,
         settings: &SectionSettings,
         fraction: f64,
-    ) -> Result<(Mesh, Vec<RenderMaterial>, Vec<TextureRef>, SectionReport), String> {
+    ) -> Result<
+        (
+            Mesh,
+            Vec<RenderMaterial>,
+            Vec<TextureRef>,
+            Vec<(usize, RenderMaterial)>,
+            SectionReport,
+        ),
+        String,
+    > {
         // ---- The units: a part's body, or every part file of the assembly with the
         // places it is shown at.
         let mut units: Vec<Unit> = Vec::new();
         match &self.asm {
             Some(doc) => {
-                for (occurrence, placement, loaded) in doc.leaves(&doc.assembly) {
-                    let Some(body) = loaded.part.body() else {
-                        continue;
-                    };
-                    // The boxes from the display meshes, grown by their deflection.
-                    let margin = oxyde_render::mesh_deflection(&body.topology, doc.mesh_fraction);
-                    let bounds = body
-                        .solids
-                        .iter()
-                        .map(|s| {
-                            loaded
-                                .mesh
-                                .as_ref()
-                                .and_then(|m| mesh_solid_bounds(m, body, s, margin))
-                        })
-                        .collect();
-                    let placed = Placed {
-                        placement,
-                        mesh: loaded.mesh.as_ref(),
-                        own: doc
-                            .occurrence_appearance(&doc.assembly, &occurrence)
-                            .cloned(),
-                    };
-                    match units
-                        .iter_mut()
-                        .find(|u| std::ptr::eq(u.part, &loaded.part))
-                    {
-                        Some(unit) => unit.copies.push(placed),
-                        None => units.push(Unit {
-                            part: &loaded.part,
-                            body,
-                            bounds,
-                            deflection: oxyde_render::mesh_deflection(&body.topology, fraction),
-                            copies: vec![placed],
-                        }),
-                    }
+                let measured = self
+                    .section
+                    .as_ref()
+                    .and_then(|v| v.solid_bounds.as_ref())
+                    .is_some_and(|(r, _)| *r == doc.revision);
+                if !measured && let Some(view) = self.section.as_mut() {
+                    view.solid_bounds = Some((doc.revision, assembly_solid_bounds(doc)));
                 }
+                let empty = SolidBounds::new();
+                let bounds = self
+                    .section
+                    .as_ref()
+                    .and_then(|v| v.solid_bounds.as_ref())
+                    .map_or(&empty, |(_, b)| b);
+                units = assembly_units(doc, fraction, bounds);
             }
             None => {
                 let part: &Part = &self.doc.part;
@@ -1036,7 +1363,11 @@ impl OxydeApp {
                         deflection: oxyde_render::mesh_deflection(&body.topology, fraction),
                         copies: vec![Placed {
                             placement: Placement::IDENTITY,
-                            mesh: None,
+                            mesh: self
+                                .section
+                                .as_ref()
+                                .and_then(|v| v.part_mesh.as_ref())
+                                .map(|(_, _, m)| m),
                             own: None,
                         }],
                     });
@@ -1049,7 +1380,19 @@ impl OxydeApp {
         // The slowest units first: handed out in tree order, a big part listed late ran
         // alone at the end while the other cores had nothing left to do.
         units.sort_by_key(|u| std::cmp::Reverse(u.cost(plane)));
-        let results = cut_units(&mut self.kernel, plane, reach, &units);
+        let results = if settings.exact {
+            cut_units(&mut self.kernel, plane, reach, &units)
+        } else {
+            // From the display meshes; a unit without one is cut by the kernel.
+            mesh_cut_units(plane, &units)
+                .into_iter()
+                .zip(&units)
+                .map(|(pieces, u)| match pieces {
+                    Some(pieces) => Ok(pieces),
+                    None => cut_unit(&mut self.kernel, plane, reach, u),
+                })
+                .collect()
+        };
 
         // ---- The looks, on this thread: the texture cache is the window's.
         let cap = RenderMaterial {
@@ -1057,8 +1400,13 @@ impl OxydeApp {
             ..RenderMaterial::default()
         };
         let mut textures = Vec::new();
-        let mut report = SectionReport::default();
+        let mut report = SectionReport {
+            exact: settings.exact,
+            ..SectionReport::default()
+        };
         let mut materials = Vec::new();
+        // Each cut face, with its look when it is not coloured.
+        let mut caps = Vec::new();
         let mut pieces = Vec::new();
         for (unit, result) in units.iter().zip(results) {
             report.solids += unit.body.solids.len() * unit.copies.len();
@@ -1067,28 +1415,33 @@ impl OxydeApp {
                     report.cut += 1;
                 }
                 report.area += piece.cap_area;
+                report.open += piece.open;
                 for face in &piece.faces {
                     let look = match face {
-                        PieceFace::Cap if settings.color_caps => {
-                            materials.push(cap.clone());
-                            continue;
-                        }
                         PieceFace::Cap => piece.own.clone(),
                         PieceFace::Of(index) => piece.own.clone().or_else(|| {
                             index.and_then(|i| unit.part.face_appearance(unit.body, i).cloned())
                         }),
                     };
-                    materials.push(match look {
+                    let look = match look {
                         Some(a) => material(&a, &mut self.texture_cache, &mut textures),
                         None => RenderMaterial::default(),
-                    });
+                    };
+                    if *face == PieceFace::Cap {
+                        caps.push((materials.len(), look.clone()));
+                        if settings.color_caps {
+                            materials.push(cap.clone());
+                            continue;
+                        }
+                    }
+                    materials.push(look);
                 }
                 pieces.push(piece);
             }
         }
         let (mesh, _) =
             oxyde_assembly::scene::combine(pieces.iter().map(|p| ((), &p.placement, &p.mesh)));
-        Ok((mesh, materials, textures, report))
+        Ok((mesh, materials, textures, caps, report))
     }
 
     /// The Section View button of the Evaluate tab, in a part and in an assembly.
@@ -1111,6 +1464,38 @@ impl OxydeApp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_colour_does_not_cut_again() {
+        let s = SectionSettings::default();
+        let recoloured = SectionSettings {
+            color_caps: false,
+            cap_color: [10, 20, 30],
+            ..s.clone()
+        };
+        assert_eq!(s.cut_key(), recoloured.cut_key());
+        for other in [
+            SectionSettings {
+                offset: 1.0,
+                ..s.clone()
+            },
+            SectionSettings {
+                flip: true,
+                ..s.clone()
+            },
+            SectionSettings {
+                exact: true,
+                ..s.clone()
+            },
+            SectionSettings {
+                plane: SectionBase::Standard(StandardPlane::Top),
+                ..s.clone()
+            },
+        ] {
+            assert_ne!(s.cut_key(), other.cut_key());
+        }
+        assert!(!s.exact, "the display mesh's cut by default");
+    }
 
     #[test]
     fn the_section_plane_moves_along_its_normal_and_flips() {
@@ -1199,5 +1584,179 @@ mod tests {
         let inside = SectionSettings { offset: -5.0, ..s }.section_plane();
         assert!((inside.origin.y - 15.0).abs() < 1e-12);
         assert_eq!(face.name(), "Selected face");
+    }
+
+    /// Where the time goes when Section View cuts an assembly through its middle, square
+    /// to each standard plane: the units, the cuts on every core, each unit alone (the
+    /// slowest), the combined mesh and the scene. A measurement, not a check: run it with
+    /// `OXYDE_SECTION_ASSEMBLY=path.oxyasm cargo test -p oxyde-app -- --ignored
+    /// --nocapture section_assembly_timing`.
+    #[test]
+    #[ignore]
+    fn section_assembly_timing() {
+        use std::time::Instant;
+        let Some(path) = std::env::var_os("OXYDE_SECTION_ASSEMBLY") else {
+            eprintln!("OXYDE_SECTION_ASSEMBLY names no assembly");
+            return;
+        };
+        let path = std::path::PathBuf::from(path);
+        let mut kernel = oxyde_occt::OcctKernel::new();
+        let t = Instant::now();
+        let file = oxyde_format::load_assembly(&path).unwrap();
+        let mut doc = crate::assembly::AssemblyDoc::from_file(file, Some(path.clone()));
+        let notes = doc.load_parts(&mut kernel);
+        eprintln!("load: {:?}, {} notes", t.elapsed(), notes.len());
+        let (lo, hi) = doc.bounds(&doc.assembly).unwrap();
+        let fraction = doc.mesh_fraction;
+        for std_plane in [
+            StandardPlane::Front,
+            StandardPlane::Top,
+            StandardPlane::Right,
+        ] {
+            let base = std_plane.plane();
+            let (a, b) = SectionView::offsets_through(&base, lo, hi);
+            let plane = base.offset((a + b) / 2.0);
+            let reach = reach(&plane, (lo, hi));
+            let t = Instant::now();
+            let solid_bounds = assembly_solid_bounds(&doc);
+            let bounds_took = t.elapsed();
+            let t = Instant::now();
+            let mut units = assembly_units(&doc, fraction, &solid_bounds);
+            units.sort_by_key(|u| std::cmp::Reverse(u.cost(&plane)));
+            let units_took = t.elapsed();
+            let copies: usize = units.iter().map(|u| u.copies.len()).sum();
+            let solids: usize = units
+                .iter()
+                .map(|u| u.body.solids.len() * u.copies.len())
+                .sum();
+            let t = Instant::now();
+            let results = cut_units(&mut kernel, &plane, reach, &units);
+            let cut_took = t.elapsed();
+            let pieces: Vec<Piece> = results.into_iter().flat_map(|r| r.unwrap()).collect();
+            let crossed = pieces.iter().filter(|p| p.cap_area > 0.0).count();
+            // The same cut from the display meshes.
+            let t = Instant::now();
+            let from_mesh: Vec<Piece> = mesh_cut_units(&plane, &units)
+                .into_iter()
+                .flat_map(|p| p.unwrap())
+                .collect();
+            let mesh_took = t.elapsed();
+            eprintln!("  boxes measured in {bounds_took:?}");
+            let t = Instant::now();
+            let (mesh_scene, _) = oxyde_assembly::scene::combine(
+                from_mesh.iter().map(|p| ((), &p.placement, &p.mesh)),
+            );
+            let mesh_combine = t.elapsed();
+            let mut slow: Vec<(std::time::Duration, usize, usize)> = units
+                .iter()
+                .map(|u| {
+                    let t = Instant::now();
+                    let pieces = mesh_cut_unit(&plane, u).unwrap();
+                    let cap: usize = pieces
+                        .iter()
+                        .filter(|p| p.faces.last() == Some(&PieceFace::Cap))
+                        .filter_map(|p| p.mesh.faces.last())
+                        .map(|f| f.triangles.len())
+                        .sum();
+                    (
+                        t.elapsed(),
+                        u.body.topology.faces.len() * u.copies.len(),
+                        cap,
+                    )
+                })
+                .collect();
+            slow.sort_by_key(|a| std::cmp::Reverse(a.0));
+            for (took, faces, cap) in slow.iter().take(4) {
+                eprintln!("    mesh {took:?}: {faces} faces placed, {cap} cap triangles");
+            }
+            let area = |p: &[Piece]| p.iter().map(|p| p.cap_area).sum::<f64>();
+            eprintln!(
+                "  from the display mesh: cut {mesh_took:?}, combine {mesh_combine:?}, \
+                 {} faces; area {:.1} against the kernel's {:.1} mm², {} open outlines, \
+                 {} cut against {crossed}",
+                mesh_scene.faces.len(),
+                area(&from_mesh),
+                area(&pieces),
+                from_mesh.iter().map(|p| p.open).sum::<usize>(),
+                from_mesh.iter().filter(|p| p.cap_area > 0.0).count()
+            );
+            let t = Instant::now();
+            let (mesh, _) =
+                oxyde_assembly::scene::combine(pieces.iter().map(|p| ((), &p.placement, &p.mesh)));
+            let combine_took = t.elapsed();
+            let t = Instant::now();
+            let scene = Scene::from_mesh(&mesh);
+            let scene_took = t.elapsed();
+            let triangles: usize = mesh.faces.iter().map(|f| f.triangles.len()).sum();
+            eprintln!(
+                "{std_plane:?}: {} units, {copies} placed, {solids} solids, {crossed} cut, \
+                 {} faces, {triangles} triangles; units {units_took:?}, cut {cut_took:?}, \
+                 combine {combine_took:?}, scene {scene_took:?} ({} empty)",
+                units.len(),
+                mesh.faces.len(),
+                scene.is_empty()
+            );
+            // The slowest units alone, on this thread.
+            let mut alone: Vec<(std::time::Duration, String, usize)> = units
+                .iter()
+                .take(12)
+                .map(|u| {
+                    let t = Instant::now();
+                    let pieces = cut_unit(&mut kernel, &plane, reach, u).unwrap();
+                    let cut = pieces.iter().filter(|p| p.cap_area > 0.0).count();
+                    (
+                        t.elapsed(),
+                        format!("{} faces x{}", u.body.topology.faces.len(), u.copies.len()),
+                        cut,
+                    )
+                })
+                .collect();
+            alone.sort_by_key(|a| std::cmp::Reverse(a.0));
+            for (took, what, cut) in alone.iter().take(6) {
+                eprintln!("    {took:?}  {what}, {cut} cut");
+            }
+            // The steps of one cut of the three slowest units' first copy.
+            for unit in units.iter().take(3) {
+                let Some(placed) = unit.copies.first() else {
+                    continue;
+                };
+                let local = plane.transformed(&placed.placement.inverse().transform());
+                let tool = half_space(&mut kernel, &local, reach).unwrap();
+                for (i, solid) in unit.body.solids.iter().enumerate() {
+                    let through = unit
+                        .bounds
+                        .get(i)
+                        .copied()
+                        .flatten()
+                        .is_none_or(|b| side_of(&local, b) == Side::Through);
+                    if !through {
+                        continue;
+                    }
+                    let t = Instant::now();
+                    let result = kernel.boolean(BooleanOp::Cut, solid.shape, tool).unwrap();
+                    let boolean = t.elapsed();
+                    let t = Instant::now();
+                    let topology = kernel.topology(result.shape).unwrap();
+                    let topo = t.elapsed();
+                    let t = Instant::now();
+                    let mesh = kernel.tessellate(result.shape, unit.deflection).unwrap();
+                    let tess = t.elapsed();
+                    let t = Instant::now();
+                    let display = kernel.tessellate(solid.shape, unit.deflection).unwrap();
+                    let again = t.elapsed();
+                    let tris = |m: &Mesh| m.faces.iter().map(|f| f.triangles.len()).sum::<usize>();
+                    eprintln!(
+                        "      {} faces: boolean {boolean:?}, topology {topo:?}, tessellate {tess:?} \
+                         ({} faces, {} triangles; the uncut solid again {again:?}, {} triangles)",
+                        unit.body.topology.faces.len(),
+                        topology.faces.len(),
+                        tris(&mesh),
+                        tris(&display)
+                    );
+                    kernel.release(result.shape);
+                }
+                kernel.release(tool);
+            }
+        }
     }
 }
