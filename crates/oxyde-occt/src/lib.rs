@@ -265,6 +265,20 @@ impl Kernel for OcctKernel {
         })
     }
 
+    fn solid_from_patches(
+        &mut self,
+        patches: &[oxyde_geom::form::Patch],
+    ) -> Result<OpResult, OcctError> {
+        guarded(|| {
+            let poles: Vec<f64> = patches
+                .iter()
+                .flat_map(|p| p.iter().flatten().flat_map(|q| [q.x, q.y, q.z]))
+                .collect();
+            let data = self.session.pin_mut().solid_from_patches(&poles)?;
+            Ok(op_result(data))
+        })
+    }
+
     fn boolean_many(
         &mut self,
         op: BooleanOp,
@@ -938,6 +952,7 @@ fn face_source(s: &ffi::FaceSourceData) -> Option<FaceSource> {
         ffi::SourceKind::ProfileSegment => FaceSource::ProfileSegment(s.index),
         ffi::SourceKind::StartCap => FaceSource::StartCap,
         ffi::SourceKind::EndCap => FaceSource::EndCap,
+        ffi::SourceKind::Patch => FaceSource::Patch(s.index),
         _ => return None,
     })
 }
