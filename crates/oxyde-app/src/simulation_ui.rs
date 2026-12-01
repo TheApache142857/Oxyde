@@ -3180,6 +3180,13 @@ impl OxydeApp {
         if !self.simulation_active() {
             return;
         }
+        // Probing: the pointer over the results is a cross, to aim with.
+        if self.simulation.probing
+            && self.simulation.probed_plot().is_some()
+            && output.response.hovered()
+        {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        }
         let painter = ui.painter_at(output.rect);
         if self.simulation.shown.is_some() {
             self.paint_trajectories(&painter, output);
@@ -5070,7 +5077,7 @@ impl OxydeApp {
                                                 .weak(),
                                             );
                                             if ui
-                                                .small_button("✕")
+                                                .small_button("×")
                                                 .on_hover_text("Take this probe away")
                                                 .clicked()
                                             {

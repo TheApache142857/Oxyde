@@ -106,7 +106,8 @@ what changed in each version is in the [changelog](CHANGELOG.md).
   shadows and glass, saved as PNG.
 - **Simulation tab:** static stress, frequency, thermal, transient thermal and thermal stress
   studies, with fixtures, loads and contacts between bodies, meshed into tetrahedra by Netgen;
-  stress, displacement, factor of safety and temperature drawn on the model, the natural
+  stress, displacement, factor of safety and temperature drawn on the model, cut open by a
+  section to see inside and read at points by probes, the mesh shown beside them, the natural
   frequencies listed with their mass participation and each mode's shape drawn. Topology
   studies: the stiffest shape that keeps a share of the part's mass, with regions to keep, a
   thinnest member, symmetry planes and a mould's pull direction, shown as a smooth surface and
@@ -226,7 +227,7 @@ shape: geometry is rebuilt from it, the same way every time. The design rules ar
 | `oxyde-assembly` | Assemblies: components, mates and the 3D mate solver, bill of materials |
 | `oxyde-format` | Reading and writing `.oxyprt` parts and `.oxyasm` assemblies |
 | `oxyde-render` | Viewport scene and camera; software renderer (GPU fallback and reference), pixel-exact picking; the Render tab's path tracer |
-| `oxyde-sim` | Finite element simulation: tetrahedral meshing, static, frequency and thermal solvers, topology optimization, generative design on a grid of voxels, result plots; depends on no other crate |
+| `oxyde-sim` | Finite element simulation: tetrahedral meshing, static, frequency and thermal solvers, topology optimization, generative design on a grid of voxels, result plots, their sections and probes; depends on no other crate |
 | `oxyde-sim-gpu` | Generative design's solve on a graphics card: WGSL compute shaders through `wgpu`, the CPU's solve as fallback and reference |
 | `oxyde-flow` | Flow simulation through OpenFOAM, run as a separate program: cases written, run and read back; depends on no other crate |
 | `oxyde-app` | Desktop application (egui and wgpu) |
