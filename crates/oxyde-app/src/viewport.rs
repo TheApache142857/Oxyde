@@ -366,14 +366,19 @@ impl Viewport {
         out.rect.min + egui::vec2(q[0] as f32 / ppp, q[1] as f32 / ppp)
     }
 
-    /// Where the viewing ray under a screen position meets `plane`, in plane coordinates.
-    pub fn to_plane(&self, pos: egui::Pos2, out: &ViewportOutput, plane: &Plane) -> Option<Point2> {
+    /// The viewing ray under a screen position: where it starts and its direction, in model
+    /// coordinates.
+    pub fn ray_at(&self, pos: egui::Pos2, out: &ViewportOutput) -> ([f64; 3], [f64; 3]) {
         let (w, h) = out.size_px();
         let ppp = out.pixels_per_point as f64;
         let local = pos - out.rect.min;
-        let (origin, direction) = self
-            .camera
-            .ray(local.x as f64 * ppp, local.y as f64 * ppp, w, h);
+        self.camera
+            .ray(local.x as f64 * ppp, local.y as f64 * ppp, w, h)
+    }
+
+    /// Where the viewing ray under a screen position meets `plane`, in plane coordinates.
+    pub fn to_plane(&self, pos: egui::Pos2, out: &ViewportOutput, plane: &Plane) -> Option<Point2> {
+        let (origin, direction) = self.ray_at(pos, out);
         let n = [plane.normal.x, plane.normal.y, plane.normal.z];
         let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let facing = dot(direction, n);
