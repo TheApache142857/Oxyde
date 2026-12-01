@@ -88,8 +88,7 @@ pub(crate) fn create(session: &mut Session, args: &Value) -> Result<ToolOutput> 
         other => {
             return Err(format!(
                 "primitive: \"box\", \"quadball\", \"cylinder\" or \"torus\", not {other:?}"
-            )
-            .into());
+            ));
         }
     };
     if let Some(at) = args::opt(args, "at") {
@@ -156,7 +155,7 @@ pub(crate) fn edit(session: &mut Session, args: &Value) -> Result<ToolOutput> {
     let part = &session.doc()?.part;
     let id = feature_id(part, args::get(args, "form")?)?;
     let mut cage = form_cage(part, id)?;
-    for _ in 0..args::opt(args, "refine").map_or(Ok(0), |v| refinements(v))? {
+    for _ in 0..args::opt(args, "refine").map_or(Ok(0), refinements)? {
         cage.validate().map_err(|e| e.to_string())?;
         cage = cage.subdivide();
     }
@@ -195,9 +194,12 @@ fn apply(cage: &mut Cage, step: &Value) -> Result<()> {
     }
     let centre = {
         let n = picked.len() as f64;
-        let s = picked.iter().fold(Vec3::new(0.0, 0.0, 0.0), |s, &i| {
-            s + (cage.points[i as usize] - Point3::new(0.0, 0.0, 0.0))
-        });
+        let s = picked
+            .iter()
+            .filter_map(|&i| cage.points.get(i as usize))
+            .fold(Vec3::new(0.0, 0.0, 0.0), |s, &p| {
+                s + (p - Point3::new(0.0, 0.0, 0.0))
+            });
         Point3::new(s.x / n, s.y / n, s.z / n)
     };
     let mut done = false;
@@ -217,8 +219,7 @@ fn apply(cage: &mut Cage, step: &Value) -> Result<()> {
                 Vec3::new(f, f, f)
             }
         };
-        for &i in &picked {
-            let p = &mut cage.points[i as usize];
+        for p in picked_points(&mut cage.points, &picked) {
             *p = Point3::new(
                 about.x + (p.x - about.x) * factor.x,
                 about.y + (p.y - about.y) * factor.y,
@@ -230,7 +231,7 @@ fn apply(cage: &mut Cage, step: &Value) -> Result<()> {
     if let Some(v) = args::opt(step, "rotate") {
         let axis = args::vec3(args::get(v, "axis")?, "rotate.axis")?;
         let length = axis.length();
-        if !(length > 0.0) {
+        if length.is_nan() || length <= 0.0 {
             return Err("rotate.axis: a direction".into());
         }
         let k = axis * (1.0 / length);
@@ -240,8 +241,7 @@ fn apply(cage: &mut Cage, step: &Value) -> Result<()> {
             None => centre,
         };
         let (s, c) = angle.sin_cos();
-        for &i in &picked {
-            let p = &mut cage.points[i as usize];
+        for p in picked_points(&mut cage.points, &picked) {
             let r = *p - about;
             // Rodrigues: r cos θ + (k × r) sin θ + k (k · r)(1 − cos θ).
             let turned = r * c + k.cross(r) * s + k * (k.dot(r) * (1.0 - c));
@@ -255,6 +255,18 @@ fn apply(cage: &mut Cage, step: &Value) -> Result<()> {
     Ok(())
 }
 
+/// The points of `points` whose indices are in `picked` (sorted, each once).
+fn picked_points<'a>(
+    points: &'a mut [Point3],
+    picked: &'a [u32],
+) -> impl Iterator<Item = &'a mut Point3> + 'a {
+    points
+        .iter_mut()
+        .enumerate()
+        .filter(move |(i, _)| picked.binary_search(&(*i as u32)).is_ok())
+        .map(|(_, p)| p)
+}
+
 /// The points a move picks: `points`, the corners of `faces`, the ends of `edges`, and those
 /// `where` (`{"x"|"y"|"z": {"above": v, "below": v}}`) holds for.
 fn pick(cage: &Cage, step: &Value) -> Result<Vec<u32>> {
@@ -264,7 +276,7 @@ fn pick(cage: &Cage, step: &Value) -> Result<Vec<u32>> {
         v.as_u64()
             .filter(|&i| i < u64::from(u32::MAX))
             .map(|i| i as u32)
-            .ok_or_else(|| format!("{what}: point and face ids are whole numbers").into())
+            .ok_or_else(|| format!("{what}: point and face ids are whole numbers"))
     };
     for v in args::opt(step, "points")
         .map(args::list)
@@ -272,7 +284,7 @@ fn pick(cage: &Cage, step: &Value) -> Result<Vec<u32>> {
     {
         let i = index(v, "points")?;
         if i >= n {
-            return Err(format!("points: the cage has no point {i}").into());
+            return Err(format!("points: the cage has no point {i}"));
         }
         out.push(i);
     }
@@ -291,7 +303,9 @@ fn pick(cage: &Cage, step: &Value) -> Result<Vec<u32>> {
         };
         let (a, b) = (index(a, "edges")?, index(b, "edges")?);
         if !cage.edges().contains(&(a.min(b), a.max(b))) {
-            return Err(format!("edges: the cage has no edge between points {a} and {b}").into());
+            return Err(format!(
+                "edges: the cage has no edge between points {a} and {b}"
+            ));
         }
         out.extend([a, b]);
     }
@@ -305,7 +319,7 @@ fn pick(cage: &Cage, step: &Value) -> Result<Vec<u32>> {
                 "x" => 0,
                 "y" => 1,
                 "z" => 2,
-                other => return Err(format!("where: x, y or z, not {other:?}").into()),
+                other => return Err(format!("where: x, y or z, not {other:?}")),
             };
             tests.push((
                 k,
@@ -316,7 +330,8 @@ fn pick(cage: &Cage, step: &Value) -> Result<Vec<u32>> {
         for (i, p) in cage.points.iter().enumerate() {
             let c = [p.x, p.y, p.z];
             let holds = tests.iter().all(|&(k, above, below)| {
-                above.is_none_or(|a| c[k] > a) && below.is_none_or(|b| c[k] < b)
+                c.get(k)
+                    .is_some_and(|&v| above.is_none_or(|a| v > a) && below.is_none_or(|b| v < b))
             });
             if holds {
                 out.push(i as u32);
@@ -332,7 +347,7 @@ fn positive(value: f64, what: &str) -> Result<()> {
     if value > 0.0 && value.is_finite() {
         Ok(())
     } else {
-        Err(format!("{what}: a positive length").into())
+        Err(format!("{what}: a positive length"))
     }
 }
 

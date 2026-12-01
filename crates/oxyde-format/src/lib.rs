@@ -1577,14 +1577,16 @@ mod tests {
 
     #[test]
     fn newer_versions_are_refused() {
-        let manifest = MANIFEST_V1.replace("\"format_version\":1", "\"format_version\":5");
+        let newer = PART_FORMAT_VERSION + 1;
+        let manifest = MANIFEST_V1.replace(
+            "\"format_version\":1",
+            &format!("\"format_version\":{newer}"),
+        );
         let bytes = archive_with(&[(MANIFEST, &manifest)]);
         assert!(matches!(
             read_part(Cursor::new(bytes)),
-            Err(FormatError::UnsupportedVersion {
-                found: 5,
-                supported: 4
-            })
+            Err(FormatError::UnsupportedVersion { found, supported })
+                if found == newer && supported == PART_FORMAT_VERSION
         ));
     }
 
