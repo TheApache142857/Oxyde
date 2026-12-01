@@ -42,6 +42,7 @@ pub mod obj;
 pub mod results;
 mod schema;
 pub mod simulation;
+pub mod solidcraft;
 pub mod step_import;
 pub mod stl;
 pub mod threemf;

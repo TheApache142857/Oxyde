@@ -133,7 +133,7 @@ what changed in each version is in the [changelog](CHANGELOG.md).
 - **Files and exchange:** `.oxyprt` parts and `.oxyasm` assemblies are ZIP archives of plain
   JSON, [documented](docs/FORMAT.md) so any script or tool can read them. STEP import of parts
   and whole assemblies, with their colours and materials, as a base to build on; export to STEP,
-  IGES, STL, OBJ, 3MF, glTF and PNG.
+  IGES, STL, OBJ, 3MF, glTF, PNG and SolidCraft designs (`.sc`).
 - **Drawings:** front, top, right and isometric views with exact hidden lines, centre marks and
   a title block, on A4 to A0, as PDF, SVG or DXF at true size.
 - **Command line** `oxyde-cli`: rebuild a part without a window, then measure, check, export,
