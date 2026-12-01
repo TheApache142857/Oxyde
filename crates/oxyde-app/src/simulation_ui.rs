@@ -303,6 +303,14 @@ pub struct SimulationPrefs {
     pub cut_position: f64,
     /// About how many paths a flow trajectories plot follows.
     pub trajectories: u32,
+    /// The results (or the mesh) cut open by a plane, to see inside.
+    pub section: bool,
+    /// The axis the section plane is square to.
+    pub section_axis: CutAxis,
+    /// Where the section plane is across the mesh, 0 to 1.
+    pub section_position: f64,
+    /// The section keeps the side its axis points to, rather than the other.
+    pub section_flip: bool,
 }
 
 /// The axis a cut plot's plane is square to.
@@ -353,6 +361,10 @@ impl Default for SimulationPrefs {
             cut_axis: CutAxis::Z,
             cut_position: 0.5,
             trajectories: 100,
+            section: false,
+            section_axis: CutAxis::Z,
+            section_position: 0.5,
+            section_flip: false,
         }
     }
 }
@@ -1308,10 +1320,37 @@ pub(crate) struct PlotKey {
     pub(crate) frame: Option<usize>,
     /// A flow's cut plane: its axis and where it is, 0 to 1.
     pub(crate) cut: Option<(CutAxis, f64)>,
+    /// The section the results are cut open by: its axis, where it is (0 to 1), and
+    /// whether it keeps the side the axis points to.
+    pub(crate) section: Option<(CutAxis, f64, bool)>,
     /// A topology study's shape: the density it is cut at, smoothed, the model around it.
     pub(crate) threshold: f64,
     pub(crate) smooth: bool,
     pub(crate) ghost: bool,
+}
+
+/// What the viewport shows of a study: the model with its fixtures and loads, the mesh, or
+/// the results.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SimView {
+    Model,
+    Mesh,
+    Results,
+}
+
+/// A probe placed on the results: `P1`, `P2`… and the point of the plot it reads.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ProbePoint {
+    pub(crate) number: u32,
+    pub(crate) probe: oxyde_sim::Probe,
+}
+
+/// What a probe reads on the plot shown: where it is drawn, and its value (`None` in the
+/// mesh view, which has none).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ProbeReading {
+    pub(crate) at: [f64; 3],
+    pub(crate) value: Option<f64>,
 }
 
 /// The legend of the plot shown.
@@ -1343,6 +1382,20 @@ pub struct SimulationView {
     pub(crate) done: Option<Done>,
     /// The plot (or the mesh) is shown over the model; off while setting up.
     pub(crate) show_plot: bool,
+    /// The mesh is shown in place of the results it was solved on (the Mesh view).
+    pub(crate) view_mesh: bool,
+    /// The mesh settings of the last mesh made, with the `Done::id` it went to: *Mesh*
+    /// shows that mesh again rather than making it anew while the settings are the same.
+    pub(crate) meshed_with: Option<(u64, StudyMesh)>,
+    /// The mesh settings of the run under way, until it is done.
+    pub(crate) meshing: Option<StudyMesh>,
+    /// A click on the results places a probe.
+    pub(crate) probing: bool,
+    /// The probes placed on the results of `probes_of` (a `Done::id`), in the order placed.
+    pub(crate) probes: Vec<ProbePoint>,
+    pub(crate) probes_of: Option<u64>,
+    /// What each probe reads on the plot shown, in the same order.
+    pub(crate) probe_readings: Vec<ProbeReading>,
     pub(crate) shown: Option<PlotKey>,
     /// The flow result (its `Done` id) and axis the cut plane was last put through the
     /// middle of the model for: a new result or axis starts it there again.
@@ -1777,6 +1830,9 @@ impl OxydeApp {
                 });
                 self.simulation.error = None;
                 self.simulation.show_plot = true;
+                self.simulation.view_mesh = false;
+                let id = self.simulation.done.as_ref().map_or(0, |d| d.id);
+                self.simulation.meshed_with = self.simulation.meshing.take().map(|m| (id, m));
                 // A transient study opens on its last time, stopped.
                 self.simulation.frame = self
                     .simulation
@@ -2468,6 +2524,7 @@ impl OxydeApp {
             fingerprint,
             study_type,
         });
+        self.simulation.meshing = Some(self.simulation.study.mesh);
         self.status = match mode {
             RunMode::Mesh => "Meshing…",
             RunMode::FindContacts => "Looking for contacts…",
@@ -2599,6 +2656,10 @@ impl OxydeApp {
         });
         self.simulation.error = None;
         self.simulation.show_plot = true;
+        self.simulation.view_mesh = false;
+        // The results were checked against the study as it is: its mesh settings made them.
+        let id = self.simulation.done.as_ref().map_or(0, |d| d.id);
+        self.simulation.meshed_with = Some((id, self.simulation.study.mesh));
     }
 
     /// Manual Contact: the selected faces of one body against those of another.
@@ -2682,7 +2743,12 @@ impl OxydeApp {
             },
             _ => 0.0,
         };
-        let plot = done.plot_for(prefs.plot);
+        // The Mesh view shows the mesh the results were solved on, without them.
+        let plot = if self.simulation.view_mesh {
+            None
+        } else {
+            done.plot_for(prefs.plot)
+        };
         // The plot shown is the one chosen from now on, so the command bar lights it.
         if let Some(p) = plot
             && p != prefs.plot
@@ -2699,6 +2765,7 @@ impl OxydeApp {
                 show_mesh: false,
                 frame: None,
                 cut: None,
+                section: None,
                 threshold: prefs.shape_threshold.clamp(0.01, 0.99),
                 smooth: prefs.smooth_shape,
                 ghost: prefs.show_original,
@@ -2717,6 +2784,7 @@ impl OxydeApp {
             self.simulation.legend = None;
             self.simulation.shape_fraction = Some(fraction);
             self.simulation.shape_pieces = pieces;
+            self.refresh_probe_readings();
             return;
         }
         // A transient study's temperatures at the time picked, or a frequency study's mode.
@@ -2742,34 +2810,22 @@ impl OxydeApp {
             smooth: false,
             ghost: false,
             cut: None,
+            section: prefs.section.then_some((
+                prefs.section_axis,
+                prefs.section_position.clamp(0.0, 1.0),
+                prefs.section_flip,
+            )),
         };
         if self.simulation.shown == Some(key) {
             return;
         }
         let mesh = &done.mesh;
-        // What deforms the model: the displacements solved, or the mode shown.
-        let motion: Option<&[[f64; 3]]> = match (&done.results, &done.frequency) {
-            (Some(r), _) => Some(r.displacement.as_slice()),
-            (None, Some(f)) => key
-                .frame
-                .and_then(|k| f.modes.get(k))
-                .map(|m| m.shape.as_slice()),
-            _ => None,
-        };
-        let positions: Vec<[f64; 3]> = match motion {
-            Some(motion) if scale > 0.0 => mesh
-                .nodes
-                .iter()
-                .zip(motion)
-                .map(|(p, u)| {
-                    [
-                        p[0] + scale * u[0],
-                        p[1] + scale * u[1],
-                        p[2] + scale * u[2],
-                    ]
-                })
-                .collect(),
-            _ => mesh.nodes.clone(),
+        let positions = plot_positions(done, key.scale, key.frame);
+        let section = key.section.and_then(|s| plot_section(mesh, s));
+        // The boundary in bands of `values`, cut open by the section when there is one.
+        let banded = |values: &[f64], range: (f64, f64), count: usize| match &section {
+            Some(s) => oxyde_sim::section_bands(mesh, &positions, values, range, count, s),
+            None => oxyde_sim::bands(mesh, &positions, values, range, count),
         };
         let (groups, colors, legend) = match key.plot {
             Some(plot) => {
@@ -2797,8 +2853,7 @@ impl OxydeApp {
                 } else {
                     hi
                 };
-                let groups =
-                    oxyde_sim::bands(mesh, &positions, &values, (lo, hi), key.bands as usize);
+                let groups = banded(&values, (lo, hi), key.bands as usize);
                 let colors: Vec<[u8; 3]> = groups
                     .iter()
                     .map(|g| {
@@ -2862,10 +2917,15 @@ impl OxydeApp {
             _ => {
                 // The mesh alone, in the model's colour.
                 let zero = vec![0.0; mesh.nodes.len()];
-                let groups = oxyde_sim::bands(mesh, &positions, &zero, (0.0, 0.0), 1);
+                let groups = banded(&zero, (0.0, 0.0), 1);
                 let colors = vec![[200, 205, 212]; groups.len()];
                 (groups, colors, None)
             }
+        };
+        let edges = match (key.show_mesh, &section) {
+            (false, _) => Vec::new(),
+            (true, Some(s)) => oxyde_sim::section_edges(mesh, &positions, s),
+            (true, None) => oxyde_sim::mesh_edges(mesh, &positions),
         };
         let kernel_mesh = Mesh {
             faces: groups
@@ -2875,11 +2935,7 @@ impl OxydeApp {
                     triangles: g.triangles,
                 })
                 .collect(),
-            edges: if key.show_mesh {
-                oxyde_sim::mesh_edges(mesh, &positions)
-            } else {
-                Vec::new()
-            },
+            edges,
         };
         let materials: Vec<RenderMaterial> = colors
             .into_iter()
@@ -2895,6 +2951,121 @@ impl OxydeApp {
         self.simulation.legend = legend;
         self.simulation.shape_fraction = None;
         self.simulation.shape_pieces.clear();
+        self.refresh_probe_readings();
+    }
+
+    /// What each probe reads on the plot shown, made again when the plot or the probes
+    /// change. New results take the probes of the old ones away.
+    fn refresh_probe_readings(&mut self) {
+        let sim = &mut self.simulation;
+        sim.probe_readings.clear();
+        let Some(done) = sim.done.as_ref() else {
+            sim.probes.clear();
+            return;
+        };
+        if sim.probes_of != Some(done.id) {
+            sim.probes.clear();
+            sim.probes_of = Some(done.id);
+        }
+        let Some(key) = sim.shown else {
+            return;
+        };
+        // Probes read a result: none on the mesh alone, a topology shape or a flow's plots.
+        let Some(plot) = key.plot.filter(|p| *p != PlotChoice::Shape && !p.is_flow()) else {
+            return;
+        };
+        if sim.probes.is_empty() {
+            return;
+        }
+        let positions = plot_positions(done, key.scale, key.frame);
+        let values = done.values(plot, key.frame);
+        sim.probe_readings = sim
+            .probes
+            .iter()
+            .map(|p| ProbeReading {
+                at: p.probe.position(&positions),
+                value: Some(p.probe.value(&values)),
+            })
+            .collect();
+    }
+
+    /// A click on the results while probing: a probe where it lands. Whether the click
+    /// was taken (it selects nothing then).
+    pub(crate) fn simulation_probe_click(&mut self, output: &ViewportOutput) -> bool {
+        if output.clicked.is_none() || !self.simulation.probing || !self.simulation_active() {
+            return false;
+        }
+        let Some(key) = self.simulation.shown else {
+            return false;
+        };
+        let Some(plot) = key.plot.filter(|p| *p != PlotChoice::Shape && !p.is_flow()) else {
+            return false;
+        };
+        let Some(pointer) = output.response.interact_pointer_pos() else {
+            return false;
+        };
+        let (origin, direction) = self.viewport.ray_at(pointer, output);
+        let Some(done) = self.simulation.done.as_ref() else {
+            return false;
+        };
+        let positions = plot_positions(done, key.scale, key.frame);
+        let section = key.section.and_then(|s| plot_section(&done.mesh, s));
+        let Some(probe) =
+            oxyde_sim::probe(&done.mesh, &positions, origin, direction, section.as_ref())
+        else {
+            self.status = "A probe goes on the model: click on the plot".to_owned();
+            return true;
+        };
+        let value = probe.value(&done.values(plot, key.frame));
+        let id = done.id;
+        let sim = &mut self.simulation;
+        if sim.probes_of != Some(id) {
+            sim.probes.clear();
+            sim.probes_of = Some(id);
+        }
+        let number = sim.probes.iter().map(|p| p.number).max().unwrap_or(0) + 1;
+        sim.probes.push(ProbePoint { number, probe });
+        self.status = format!("P{number}: {}", probe_text(value, plot.unit()));
+        self.refresh_probe_readings();
+        true
+    }
+
+    /// What the viewport shows of the open study.
+    pub(crate) fn sim_view(&self) -> SimView {
+        let solved = self.simulation.done.as_ref().is_some_and(Done::solved);
+        match (
+            self.simulation.show_plot,
+            self.simulation.view_mesh || !solved,
+        ) {
+            (false, _) => SimView::Model,
+            (true, true) => SimView::Mesh,
+            (true, false) => SimView::Results,
+        }
+    }
+
+    /// Shows the model with its fixtures and loads, the mesh, or the results. Probing
+    /// stops away from the results.
+    pub(crate) fn set_sim_view(&mut self, view: SimView) {
+        self.simulation.show_plot = view != SimView::Model;
+        self.simulation.view_mesh = view == SimView::Mesh;
+        if view != SimView::Results {
+            self.simulation.probing = false;
+        }
+    }
+
+    /// *Mesh*: the mesh already made, when the model and the mesh settings are as they
+    /// were for it; else a new one.
+    fn mesh_or_show(&mut self) {
+        let made = self.simulation.done.as_ref().is_some_and(|d| {
+            d.revision == self.document_revision()
+                && d.assembly == self.asm.is_some()
+                && self.simulation.meshed_with == Some((d.id, self.simulation.study.mesh))
+        });
+        if made {
+            self.set_sim_view(SimView::Mesh);
+        } else {
+            self.run_simulation(RunMode::Mesh);
+        }
     }
 
     /// `scene` in the viewport in place of the model's, until the plot hides.
@@ -2985,6 +3156,7 @@ impl OxydeApp {
             if let Some(legend) = &self.simulation.legend {
                 self.paint_legend(&painter, output, legend);
             }
+            self.paint_probes(&painter, output);
         } else {
             self.paint_study_symbols(&painter, output);
         }
@@ -3310,37 +3482,74 @@ impl OxydeApp {
             );
         }
         if let Some((p, label)) = &legend.marker {
-            let at = self
-                .viewport
-                .to_screen(Point3::new(p[0], p[1], p[2]), output);
-            if rect.contains(at) {
-                painter.circle(
-                    at,
-                    4.0,
-                    egui::Color32::WHITE,
-                    egui::Stroke::new(1.5_f32, egui::Color32::BLACK),
-                );
-                let galley = painter.layout_no_wrap(label.clone(), font, egui::Color32::BLACK);
-                let box_rect = egui::Rect::from_min_size(
-                    at + egui::vec2(10.0, -galley.size().y - 10.0),
-                    galley.size() + egui::vec2(8.0, 4.0),
-                );
-                painter.line_segment(
-                    [at, box_rect.left_bottom()],
-                    egui::Stroke::new(1.0_f32, egui::Color32::BLACK),
-                );
-                painter.rect(
-                    box_rect,
-                    2.0,
-                    egui::Color32::from_rgb(255, 255, 225),
-                    egui::Stroke::new(1.0_f32, egui::Color32::BLACK),
-                );
-                painter.galley(
-                    box_rect.min + egui::vec2(4.0, 2.0),
-                    galley,
-                    egui::Color32::BLACK,
-                );
-            }
+            self.paint_marker(painter, output, *p, label.clone());
+        }
+    }
+
+    /// A point of the plot marked with a label beside it: the largest value, or a probe.
+    fn paint_marker(
+        &self,
+        painter: &egui::Painter,
+        output: &ViewportOutput,
+        p: [f64; 3],
+        label: String,
+    ) {
+        let at = self
+            .viewport
+            .to_screen(Point3::new(p[0], p[1], p[2]), output);
+        if !output.rect.contains(at) {
+            return;
+        }
+        painter.circle(
+            at,
+            4.0,
+            egui::Color32::WHITE,
+            egui::Stroke::new(1.5_f32, egui::Color32::BLACK),
+        );
+        let galley = painter.layout_no_wrap(
+            label,
+            egui::FontId::proportional(11.5),
+            egui::Color32::BLACK,
+        );
+        let box_rect = egui::Rect::from_min_size(
+            at + egui::vec2(10.0, -galley.size().y - 10.0),
+            galley.size() + egui::vec2(8.0, 4.0),
+        );
+        painter.line_segment(
+            [at, box_rect.left_bottom()],
+            egui::Stroke::new(1.0_f32, egui::Color32::BLACK),
+        );
+        painter.rect(
+            box_rect,
+            2.0,
+            egui::Color32::from_rgb(255, 255, 225),
+            egui::Stroke::new(1.0_f32, egui::Color32::BLACK),
+        );
+        painter.galley(
+            box_rect.min + egui::vec2(4.0, 2.0),
+            galley,
+            egui::Color32::BLACK,
+        );
+    }
+
+    /// The probes placed on the results, each marked with its name and what it reads.
+    fn paint_probes(&self, painter: &egui::Painter, output: &ViewportOutput) {
+        let unit = self
+            .simulation
+            .shown
+            .and_then(|k| k.plot)
+            .map_or("", PlotChoice::unit);
+        for (p, reading) in self
+            .simulation
+            .probes
+            .iter()
+            .zip(&self.simulation.probe_readings)
+        {
+            let label = match reading.value {
+                Some(v) => format!("P{}: {}", p.number, probe_text(v, unit)),
+                None => format!("P{}", p.number),
+            };
+            self.paint_marker(painter, output, reading.at, label);
         }
     }
 
@@ -3417,6 +3626,7 @@ impl OxydeApp {
             self.simulation.prefs_dirty = true;
         }
         self.simulation.show_plot = true;
+        self.simulation.view_mesh = false;
     }
 
     /// The Simulation tab's buttons: New Study, then those of the open study's type.
@@ -3636,11 +3846,15 @@ impl OxydeApp {
         ui.add_space(2.0);
         ui.separator();
         ui.add_space(2.0);
-        if command_button(ui, Icon::Mesh, "Mesh", enabled, false)
-            .on_hover_text("Fill the model with tetrahedra and show the mesh")
+        let view = self.sim_view();
+        if command_button(ui, Icon::Mesh, "Mesh", enabled, view == SimView::Mesh)
+            .on_hover_text(
+                "Fill the model with tetrahedra and show the mesh; the mesh already made is \
+                 shown again while the model and the mesh settings are as they were",
+            )
             .clicked()
         {
-            self.run_simulation(RunMode::Mesh);
+            self.mesh_or_show();
         }
         if running {
             if command_button(ui, Icon::Cancel, "Cancel", true, false)
@@ -3669,6 +3883,18 @@ impl OxydeApp {
             .done
             .as_ref()
             .filter(|d| d.solved() && d.revision == self.document_revision());
+        // Back to the model as it was set up, its fixtures and loads on it, results kept.
+        let to_model = command_button(
+            ui,
+            Icon::Part,
+            "Model",
+            done.is_some(),
+            done.is_some() && view == SimView::Model,
+        )
+        .on_hover_text(
+            "Show the model with its fixtures and loads; the results stay, a plot shows them again",
+        )
+        .clicked();
         let plots = [
             (
                 Icon::TemperaturePlot,
@@ -3720,7 +3946,7 @@ impl OxydeApp {
             }
             let available = done.is_some_and(|d| d.has(plot));
             let active = available
-                && self.simulation.show_plot
+                && view == SimView::Results
                 && (self.prefs.simulation.plot == plot
                     || (plot == PlotChoice::VonMises
                         && self.prefs.simulation.plot == PlotChoice::FirstPrincipal));
@@ -3743,6 +3969,8 @@ impl OxydeApp {
         }
         if let Some(plot) = show {
             self.show_plot(Some(plot));
+        } else if to_model {
+            self.set_sim_view(SimView::Model);
         }
     }
 
@@ -3913,6 +4141,7 @@ impl OxydeApp {
                 }
                 return;
             }
+            let view = self.sim_view();
             let p = &mut self.prefs.simulation;
             egui::ScrollArea::vertical()
                 .id_salt("simulation_panel")
@@ -4543,13 +4772,44 @@ impl OxydeApp {
                                     .weak(),
                                 );
                             }
-                            let mut shown = self.simulation.show_plot;
-                            if ui
-                                .add_enabled(done.is_some(), egui::Checkbox::new(&mut shown, "Show results"))
-                                .changed()
-                            {
-                                action = Some(PanelAction::ShowPlot(shown));
-                            }
+                            // What the viewport shows: the model set up, its mesh, or the
+                            // results; the results stay while the others are shown.
+                            ui.horizontal(|ui| {
+                                ui.label("Show");
+                                let views = [
+                                    (
+                                        SimView::Model,
+                                        "Model",
+                                        true,
+                                        "The model with its fixtures and loads",
+                                    ),
+                                    (
+                                        SimView::Mesh,
+                                        "Mesh",
+                                        self.simulation.job.is_none(),
+                                        "The mesh the results were solved on, or a new one when \
+                                         the model or the mesh settings changed",
+                                    ),
+                                    (
+                                        SimView::Results,
+                                        "Results",
+                                        done.is_some_and(Done::solved),
+                                        "The plot chosen below",
+                                    ),
+                                ];
+                                for (v, label, enabled, hint) in views {
+                                    if ui
+                                        .add_enabled(
+                                            enabled,
+                                            egui::SelectableLabel::new(view == v, label),
+                                        )
+                                        .on_hover_text(hint)
+                                        .clicked()
+                                    {
+                                        action = Some(PanelAction::ShowView(v));
+                                    }
+                                }
+                            });
                             if study_type == StudyType::Topology {
                                 egui::Grid::new("topology_plot")
                                     .num_columns(2)
@@ -4664,7 +4924,132 @@ impl OxydeApp {
                                     ui.label("");
                                     ui.checkbox(&mut p.show_mesh, "Show the mesh");
                                     ui.end_row();
+                                    ui.label("Section");
+                                    ui.checkbox(&mut p.section, "Cut open").on_hover_text(
+                                        "Cut the results and the mesh open by a plane, to see \
+                                         inside: the side the axis points to is taken away, \
+                                         or the other with Flip",
+                                    );
+                                    ui.end_row();
+                                    if p.section {
+                                        ui.label("");
+                                        egui::ComboBox::from_id_salt("simulation_section_axis")
+                                            .selected_text(p.section_axis.label())
+                                            .show_ui(ui, |ui| {
+                                                for a in CutAxis::ALL {
+                                                    ui.selectable_value(
+                                                        &mut p.section_axis,
+                                                        a,
+                                                        a.label(),
+                                                    );
+                                                }
+                                            });
+                                        ui.end_row();
+                                        ui.label("");
+                                        ui.horizontal(|ui| {
+                                            ui.add(
+                                                egui::Slider::new(
+                                                    &mut p.section_position,
+                                                    0.0..=1.0,
+                                                )
+                                                .fixed_decimals(2),
+                                            )
+                                            .on_hover_text(
+                                                "Where the plane is across the mesh, from one \
+                                                 end (0) to the other (1)",
+                                            );
+                                            ui.checkbox(&mut p.section_flip, "Flip");
+                                        });
+                                        ui.end_row();
+                                    }
                                 });
+                            let shown_unit = self
+                                .simulation
+                                .shown
+                                .and_then(|k| k.plot)
+                                .map_or("", PlotChoice::unit);
+                            ui.add_space(4.0);
+                            ui.horizontal(|ui| {
+                                let probing = self.simulation.probing;
+                                if ui
+                                    .add_enabled(
+                                        view == SimView::Results,
+                                        egui::SelectableLabel::new(probing, "Probe"),
+                                    )
+                                    .on_hover_text(
+                                        "Read the results at points of the model: click on the \
+                                         plot to place a probe, which is labelled in the view \
+                                         and listed here",
+                                    )
+                                    .clicked()
+                                {
+                                    action = Some(PanelAction::Probing(!probing));
+                                }
+                                if ui
+                                    .add_enabled(
+                                        !self.simulation.probes.is_empty(),
+                                        egui::Button::new("Clear"),
+                                    )
+                                    .on_hover_text("Take every probe away")
+                                    .clicked()
+                                {
+                                    action = Some(PanelAction::ClearProbes);
+                                }
+                            });
+                            if self.simulation.probing {
+                                ui.label(
+                                    egui::RichText::new("Click on the plot to place a probe")
+                                        .small()
+                                        .weak(),
+                                );
+                            }
+                            if !self.simulation.probes.is_empty() {
+                                egui::Grid::new("simulation_probes")
+                                    .num_columns(4)
+                                    .spacing([10.0, 2.0])
+                                    .show(ui, |ui| {
+                                        for (i, probe) in self.simulation.probes.iter().enumerate()
+                                        {
+                                            ui.label(format!("P{}", probe.number));
+                                            let value = self
+                                                .simulation
+                                                .probe_readings
+                                                .get(i)
+                                                .and_then(|r| r.value);
+                                            ui.label(value.map_or_else(
+                                                || "—".to_owned(),
+                                                |v| probe_text(v, shown_unit),
+                                            ));
+                                            // Where it is on the model as meshed, mm.
+                                            let at = done.map(|d| {
+                                                probe.probe.position(&d.mesh.nodes)
+                                            });
+                                            ui.label(
+                                                egui::RichText::new(at.map_or_else(
+                                                    String::new,
+                                                    |a| {
+                                                        format!(
+                                                            "{}, {}, {} mm",
+                                                            format_number(a[0]),
+                                                            format_number(a[1]),
+                                                            format_number(a[2])
+                                                        )
+                                                    },
+                                                ))
+                                                .small()
+                                                .weak(),
+                                            );
+                                            if ui
+                                                .small_button("✕")
+                                                .on_hover_text("Take this probe away")
+                                                .clicked()
+                                            {
+                                                action = Some(PanelAction::DeleteProbe(i));
+                                            }
+                                            ui.end_row();
+                                        }
+                                    });
+                            }
                             }
                         });
                 });
@@ -4674,6 +5059,20 @@ impl OxydeApp {
             self.simulation.prefs_dirty = true;
             // A new plot setting shows the plot.
             if self.prefs.simulation.plot != before.plot {
+                self.simulation.show_plot = true;
+                self.simulation.view_mesh = false;
+            }
+            // A section is looked at on the results or the mesh, whichever was shown last.
+            let section = |p: &SimulationPrefs| {
+                (
+                    p.section,
+                    p.section_axis,
+                    p.section_position,
+                    p.section_flip,
+                )
+            };
+            if section(&self.prefs.simulation) != section(&before) && self.simulation.done.is_some()
+            {
                 self.simulation.show_plot = true;
             }
         }
@@ -4715,6 +5114,19 @@ impl OxydeApp {
                 @ (PanelAction::Select(_) | PanelAction::UseSelection(_) | PanelAction::Delete(_)),
             ) => self.study_item_action(a),
             Some(PanelAction::ShowPlot(on)) => self.simulation.show_plot = on,
+            Some(PanelAction::ShowView(SimView::Mesh)) => self.mesh_or_show(),
+            Some(PanelAction::ShowView(v)) => self.set_sim_view(v),
+            Some(PanelAction::Probing(on)) => self.simulation.probing = on,
+            Some(PanelAction::DeleteProbe(i)) => {
+                if i < self.simulation.probes.len() {
+                    self.simulation.probes.remove(i);
+                }
+                self.refresh_probe_readings();
+            }
+            Some(PanelAction::ClearProbes) => {
+                self.simulation.probes.clear();
+                self.simulation.probe_readings.clear();
+            }
             Some(PanelAction::PickMode(k)) => {
                 self.simulation.mode = k;
                 self.show_plot(Some(PlotChoice::ModeShape));
@@ -4784,6 +5196,13 @@ pub(crate) enum PanelAction {
     UseSelection(usize),
     Delete(usize),
     ShowPlot(bool),
+    /// The model, the mesh or the results shown.
+    ShowView(SimView),
+    /// Clicks on the results place probes, or stop placing them.
+    Probing(bool),
+    /// A probe taken away, by its place in the list.
+    DeleteProbe(usize),
+    ClearProbes,
     /// Play (or pause) a transient study's temperatures.
     Play(bool),
     /// A frequency study's mode picked: its shape shown.
@@ -6150,6 +6569,72 @@ fn study_thread(
 }
 
 /// Rounds of smoothing a topology study's shape gets, shown and exported.
+/// Where a plot draws each node: moved by the displacements solved, or by the mode
+/// `frame` of a frequency study, `scale` times; where it was meshed when `scale` is 0 or
+/// nothing moves it.
+fn plot_positions(done: &Done, scale: f64, frame: Option<usize>) -> Vec<[f64; 3]> {
+    let motion: Option<&[[f64; 3]]> = match (&done.results, &done.frequency) {
+        (Some(r), _) => Some(r.displacement.as_slice()),
+        (None, Some(f)) => frame
+            .and_then(|k| f.modes.get(k))
+            .map(|m| m.shape.as_slice()),
+        _ => None,
+    };
+    match motion {
+        Some(motion) if scale > 0.0 => done
+            .mesh
+            .nodes
+            .iter()
+            .zip(motion)
+            .map(|(p, u)| {
+                [
+                    p[0] + scale * u[0],
+                    p[1] + scale * u[1],
+                    p[2] + scale * u[2],
+                ]
+            })
+            .collect(),
+        _ => done.mesh.nodes.clone(),
+    }
+}
+
+/// The plane a plot of `mesh` is cut open by: square to `axis`, at `position` (0 to 1)
+/// across the mesh, taking away the side the axis points to, or the other side when
+/// `flip`.
+pub(crate) fn plot_section(
+    mesh: &TetMesh,
+    (axis, position, flip): (CutAxis, f64, bool),
+) -> Option<oxyde_sim::Section> {
+    let k = axis.index();
+    let (lo, hi) = mesh
+        .nodes
+        .iter()
+        .filter_map(|p| p.get(k).copied())
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), v| {
+            (lo.min(v), hi.max(v))
+        });
+    if !(lo.is_finite() && hi.is_finite()) {
+        return None;
+    }
+    let mut origin = [0.0; 3];
+    let mut normal = [0.0; 3];
+    *origin.get_mut(k)? = lo + (hi - lo) * position.clamp(0.0, 1.0);
+    *normal.get_mut(k)? = if flip { -1.0 } else { 1.0 };
+    oxyde_sim::Section::new(origin, normal)
+}
+
+/// A probe's value as its label shows it: a factor of safety where nothing is stressed is
+/// infinite.
+fn probe_text(value: f64, unit: &str) -> String {
+    if value.is_nan() {
+        "—".to_owned()
+    } else if value.is_infinite() {
+        "∞".to_owned()
+    } else {
+        format_value(value, unit)
+    }
+}
+
 const SHAPE_SMOOTHING: usize = 8;
 /// The shape's colour, and the whole model's faint one around it.
 const SHAPE_COLOR: [u8; 3] = [110, 165, 225];
