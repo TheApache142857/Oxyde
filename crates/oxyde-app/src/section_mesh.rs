@@ -16,6 +16,8 @@ use oxyde_kernel::FaceMesh;
 
 type P3 = [f64; 3];
 type P2 = [f64; 2];
+/// A loop of the cut: each point in the plane's coordinates and in the solid's.
+type Loop = Vec<(P2, P3)>;
 
 /// How small the turn at a point of a loop may be, against the loop's size squared, for
 /// the point to lie on the line through its neighbours.
@@ -323,8 +325,8 @@ fn contains(polygon: &[(P2, P3)], q: P2) -> bool {
 
 /// The loops as regions to fill: each outer loop (inside an even number of others),
 /// counter-clockwise, with the loops directly inside it as its holes, clockwise.
-fn nest(polygons: Vec<Vec<(P2, P3)>>) -> Vec<(Vec<(P2, P3)>, Vec<Vec<(P2, P3)>>)> {
-    let polygons: Vec<Vec<(P2, P3)>> = polygons
+fn nest(polygons: Vec<Loop>) -> Vec<(Loop, Vec<Loop>)> {
+    let polygons: Vec<Loop> = polygons
         .into_iter()
         .map(simplify)
         .filter(|p| p.len() >= 3 && area2(p).abs() > 0.0)
@@ -340,13 +342,13 @@ fn nest(polygons: Vec<Vec<(P2, P3)>>) -> Vec<(Vec<(P2, P3)>, Vec<Vec<(P2, P3)>>)
                 .collect()
         })
         .collect();
-    let mut regions: Vec<(Vec<(P2, P3)>, Vec<Vec<(P2, P3)>>)> = Vec::new();
+    let mut regions: Vec<(Loop, Vec<Loop>)> = Vec::new();
     let mut region_of: HashMap<usize, usize> = HashMap::new();
     let mut order: Vec<usize> = (0..polygons.len()).collect();
     order.sort_by_key(|&i| inside[i].len());
     for i in order {
         let mut p = polygons[i].clone();
-        if inside[i].len() % 2 == 0 {
+        if inside[i].len().is_multiple_of(2) {
             if area2(&p) < 0.0 {
                 p.reverse();
             }

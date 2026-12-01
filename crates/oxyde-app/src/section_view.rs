@@ -122,6 +122,17 @@ impl SectionSettings {
     }
 }
 
+/// The looks of a section's faces, the textures they use, and each cut face with its look
+/// when it is not coloured.
+type Looks = (
+    Vec<RenderMaterial>,
+    Vec<TextureRef>,
+    Vec<(usize, RenderMaterial)>,
+);
+
+/// One solid's faces and edges in its body's display mesh.
+type SolidMesh<'m> = (&'m [FaceMesh], &'m [Vec<[f32; 3]>]);
+
 /// What a section computed.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct SectionReport {
@@ -149,11 +160,7 @@ pub struct SectionView {
     /// The section's faces' looks as shown (the context of an edit in place included),
     /// and each cut face with its look when it is not coloured: a new colour changes
     /// these, without cutting again.
-    looks: Option<(
-        Vec<RenderMaterial>,
-        Vec<TextureRef>,
-        Vec<(usize, RenderMaterial)>,
-    )>,
+    looks: Option<Looks>,
     /// A part's display mesh, at the document revision and precision it was made at.
     part_mesh: Option<(u64, u64, Mesh)>,
     /// The boxes around an assembly's solids, at the revision they were measured at.
@@ -395,7 +402,7 @@ fn displayed<'a>(unit: &Unit, placed: &Placed<'a>) -> Option<&'a Mesh> {
 }
 
 /// The faces and edges of one solid in its body's display mesh.
-fn solid_mesh<'m>(mesh: &'m Mesh, solid: &Solid) -> Option<(&'m [FaceMesh], &'m [Vec<[f32; 3]>])> {
+fn solid_mesh<'m>(mesh: &'m Mesh, solid: &Solid) -> Option<SolidMesh<'m>> {
     let range = |r: &Range<u32>| r.start as usize..r.end as usize;
     Some((
         mesh.faces.get(range(&solid.faces))?,
@@ -1658,7 +1665,7 @@ mod tests {
                     )
                 })
                 .collect();
-            slow.sort_by(|a, b| b.0.cmp(&a.0));
+            slow.sort_by_key(|a| std::cmp::Reverse(a.0));
             for (took, faces, cap) in slow.iter().take(4) {
                 eprintln!("    mesh {took:?}: {faces} faces placed, {cap} cap triangles");
             }
@@ -1704,7 +1711,7 @@ mod tests {
                     )
                 })
                 .collect();
-            alone.sort_by(|a, b| b.0.cmp(&a.0));
+            alone.sort_by_key(|a| std::cmp::Reverse(a.0));
             for (took, what, cut) in alone.iter().take(6) {
                 eprintln!("    {took:?}  {what}, {cut} cut");
             }
@@ -1721,7 +1728,7 @@ mod tests {
                         .get(i)
                         .copied()
                         .flatten()
-                        .map_or(true, |b| side_of(&local, b) == Side::Through);
+                        .is_none_or(|b| side_of(&local, b) == Side::Through);
                     if !through {
                         continue;
                     }
