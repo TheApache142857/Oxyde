@@ -14,3 +14,4 @@ solidcore-record = { workspace = true }
 solidcore-convert = { workspace = true }
 solidcore-ops = { workspace = true }
 solidcore-tess = { workspace = true }
+solidcore-step = { workspace = true }

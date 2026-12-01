@@ -110,6 +110,68 @@ impl SolidcoreKernel {
             .ok_or_else(|| SolidcoreError("no such shape in the solidcore kernel".to_owned()))
     }
 
+    /// The STEP text [`Kernel::export_step`] writes to `path` (whose file name the header
+    /// gives): one part, a body per shape named `Body1`, `Body2`…, each with the colour its
+    /// solids share and its faces' own colours.
+    fn step_text(
+        &self,
+        shapes: &[ShapeHandle],
+        colors: &[StepColors],
+        path: &FilePath,
+    ) -> Result<String> {
+        use solidcore_step::write::product::{Colour, ExportBody, Header, bodies};
+        let colour = |c: &oxyde_kernel::StepColor| Colour {
+            rgb: c.rgb.map(|v| f32::from(v) / 255.0),
+            opacity: (1.0 - c.transparency).clamp(0.0, 1.0) as f32,
+            name: String::new(),
+        };
+        let records = shapes
+            .iter()
+            .map(|&s| Ok(self.body(s)?.to_record()?.0))
+            .collect::<Result<Vec<Record>>>()?;
+        let list = records
+            .iter()
+            .enumerate()
+            .map(|(i, record)| {
+                let given = colors.get(i);
+                // The body's colour when its solids have one and the same.
+                let solids = given.map(|c| c.solids.as_slice()).unwrap_or(&[]);
+                let shared = match solids.split_first() {
+                    Some((Some(first), rest)) if rest.iter().all(|c| c.as_ref() == Some(first)) => {
+                        Some(colour(first))
+                    }
+                    _ => None,
+                };
+                let faces = given
+                    .map(|c| {
+                        c.faces
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(f, c)| Some((f, colour(c.as_ref()?))))
+                            .filter(|(f, _)| *f < record.faces.len())
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                ExportBody {
+                    name: format!("Body{}", i + 1),
+                    record,
+                    color: shared,
+                    faces,
+                }
+            })
+            .collect();
+        let header = Header {
+            file_name: path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            preprocessor_version: format!("Oxyde {}", env!("CARGO_PKG_VERSION")),
+            originating_system: "Oxyde".to_owned(),
+            ..Header::default()
+        };
+        bodies(list, &header).map_err(|e| SolidcoreError(format!("solidcore: {e}")))
+    }
+
     fn keep(&mut self, body: Body) -> ShapeHandle {
         self.next += 1;
         self.bodies.insert(self.next, body);
@@ -460,14 +522,18 @@ impl Kernel for SolidcoreKernel {
         })
     }
 
+    /// solidcore's own AP242 writer (`solidcore_step::write::product`): each shape's record as
+    /// it is, with its colours. It writes no materials, so `materials` is left out.
     fn export_step(
         &self,
-        _: &[ShapeHandle],
-        _: &[StepColors],
+        shapes: &[ShapeHandle],
+        colors: &[StepColors],
         _: &[Option<StepMaterial>],
-        _: &FilePath,
+        path: &FilePath,
     ) -> Result<()> {
-        Err(not_yet("export STEP"))
+        let text = self.step_text(shapes, colors, path)?;
+        std::fs::write(path, text)
+            .map_err(|e| SolidcoreError(format!("could not write {}: {e}", path.display())))
     }
 
     fn export_iges(&self, _: &[ShapeHandle], _: &FilePath) -> Result<()> {
@@ -490,6 +556,60 @@ impl Kernel for SolidcoreKernel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_box_is_written_as_step_with_its_colours() {
+        let mut kernel = SolidcoreKernel::new();
+        let shape = kernel
+            .make_box(Point3::new(0.0, 0.0, 0.0), Vec3::new(10.0, 20.0, 30.0))
+            .unwrap();
+        let faces = kernel.topology(shape).unwrap().faces.len();
+        assert_eq!(faces, 6);
+        let red = oxyde_kernel::StepColor {
+            rgb: [255, 0, 0],
+            transparency: 0.0,
+        };
+        let blue = oxyde_kernel::StepColor {
+            rgb: [0, 0, 255],
+            transparency: 0.25,
+        };
+        let mut face_colours = vec![None; faces];
+        face_colours[2] = Some(blue);
+        let colours = StepColors {
+            solids: vec![Some(red)],
+            faces: face_colours,
+        };
+        let text = kernel
+            .step_text(&[shape], &[colours], FilePath::new("box.step"))
+            .unwrap();
+        assert!(text.starts_with("ISO-10303-21;"), "{}", &text[..40]);
+        assert_eq!(text.matches("ADVANCED_FACE(").count(), 6);
+        assert!(text.contains("MANIFOLD_SOLID_BREP("));
+        // The body's red and the face's blue, three quarters opaque.
+        assert!(text.contains("COLOUR_RGB("));
+        assert!(text.contains("'box'"), "the part is named after the file");
+        assert!(text.contains("Oxyde"));
+        // A well-formed exchange structure whose one solid reads back.
+        let exchange = solidcore_step::p21::parse(&text).unwrap();
+        let read = solidcore_step::topology::read_solids(&exchange);
+        assert!(read.failures.is_empty(), "{:?}", read.failures);
+        assert_eq!(read.solids.len(), 1);
+        assert!(
+            solidcore_step::topology::roots(&exchange).is_empty(),
+            "nothing left loose"
+        );
+        // Writing the file itself.
+        let dir = std::env::temp_dir().join(format!("oxyde-solidcore-step-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("box.step");
+        kernel.export_step(&[shape], &[], &[], &path).unwrap();
+        assert!(
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("ADVANCED_FACE(")
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     #[test]
     fn a_curve_the_adapter_does_not_build_fails_like_any_unsupported_operation() {
