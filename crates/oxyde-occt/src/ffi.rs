@@ -433,6 +433,12 @@ pub(crate) mod bridge {
         /// Copy moved by the 3 × 4 matrix `rows` (row-major), which may be a mirror.
         fn transform(self: Pin<&mut Session>, shape: u64, rows: &[f64]) -> Result<OpResultData>;
 
+        /// The shape in OCCT's binary BRep format, without meshes.
+        fn write_brep(self: Pin<&mut Session>, shape: u64) -> Result<Vec<u8>>;
+
+        /// A shape read from OCCT's binary BRep format.
+        fn read_brep(self: Pin<&mut Session>, bytes: &[u8]) -> Result<u64>;
+
         /// A solid from a closed triangle mesh, `points` x y z after one another,
         /// `triangles` three indices each.
         fn solid_from_mesh(

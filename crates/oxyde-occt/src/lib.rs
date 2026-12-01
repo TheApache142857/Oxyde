@@ -26,6 +26,7 @@
 )]
 
 mod ffi;
+pub mod import_cache;
 
 use std::collections::HashMap;
 use std::fmt;
@@ -513,14 +514,39 @@ impl Kernel for OcctKernel {
         })
     }
 
+    /// Through the import cache when it is on ([`import_cache`]): the shape read back from
+    /// the binary BRep kept for the same bytes, else the STEP read and kept.
     fn import_step(&mut self, data: &[u8]) -> Result<StepImport, OcctError> {
         guarded(|| {
+            let cached = import_cache::path_for(data);
+            if let Some(entry) = cached.as_deref().and_then(import_cache::load)
+                && let Ok(shape) = self.session.pin_mut().read_brep(&entry.brep)
+            {
+                return Ok(StepImport {
+                    shape: ShapeHandle::from_raw(shape),
+                    colors: entry.colors,
+                    material: entry.material,
+                });
+            }
             let imported = self.session.pin_mut().import_step(data)?;
-            Ok(StepImport {
+            let result = StepImport {
                 shape: ShapeHandle::from_raw(imported.shape),
                 colors: shape_colors(imported.colors),
                 material: material_from(imported.material),
-            })
+            };
+            if let Some(path) = cached
+                && let Ok(brep) = self.session.pin_mut().write_brep(imported.shape)
+            {
+                import_cache::store(
+                    &path,
+                    &import_cache::Entry {
+                        brep,
+                        colors: result.colors.clone(),
+                        material: result.material.clone(),
+                    },
+                );
+            }
+            Ok(result)
         })
     }
 

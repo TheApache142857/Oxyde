@@ -304,6 +304,60 @@ pub struct GpuMesh {
     pub textures: Vec<TextureRef>,
 }
 
+/// The viewport's GPU buffers, packed here because this crate is optimized in debug builds
+/// too: unoptimized, packing a large assembly took seconds.
+impl GpuMesh {
+    /// Bytes per vertex in [`GpuMesh::vertex_bytes`].
+    pub const VERTEX_BYTES: usize = 28;
+    /// Bytes per segment in [`GpuMesh::segment_bytes`].
+    pub const SEGMENT_BYTES: usize = 32;
+
+    /// Per vertex: position and normal (six `f32`), then the face index (`u32`).
+    pub fn vertex_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.positions.len() * Self::VERTEX_BYTES);
+        for ((p, n), face) in self.positions.iter().zip(&self.normals).zip(&self.faces) {
+            for v in p.iter().chain(n) {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            out.extend_from_slice(&face.to_le_bytes());
+        }
+        out
+    }
+
+    /// Per segment: start and end (six `f32`), the edge index (`u32`), then where the
+    /// segment starts along its edge (`f32`, 0 where unknown).
+    pub fn segment_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.segments.len() * Self::SEGMENT_BYTES);
+        for (i, (a, b, edge)) in self.segments.iter().enumerate() {
+            for v in a.iter().chain(b) {
+                out.extend_from_slice(&v.to_le_bytes());
+            }
+            out.extend_from_slice(&edge.to_le_bytes());
+            let start = self.segment_starts.get(i).copied().unwrap_or(0.0);
+            out.extend_from_slice(&start.to_le_bytes());
+        }
+        out
+    }
+}
+
+/// `values` as a GPU buffer holds them, little-endian.
+pub fn f32_bytes(values: &[f32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(values.len() * 4);
+    for v in values {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
+/// `values` as a GPU buffer holds them, little-endian.
+pub fn u32_bytes(values: &[u32]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(values.len() * 4);
+    for v in values {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out
+}
+
 /// Where the floor is for the reflection: just under the scene (the world is Y-up), and
 /// how fast the reflection fades with the height of what it mirrors.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -1260,6 +1314,50 @@ mod tests {
     use super::*;
     use crate::{DisplayStyle, StandardView};
     use oxyde_kernel::FaceMesh;
+
+    #[test]
+    fn gpu_buffers_hold_each_value_little_endian_in_order() {
+        let mesh = GpuMesh {
+            positions: vec![[1.0, 2.0, 3.0], [-1.5, 0.0, 8.0]],
+            normals: vec![[0.0, 0.0, 1.0], [1.0, 0.0, 0.0]],
+            faces: vec![7, 9],
+            segments: vec![
+                ([1.0, 2.0, 3.0], [4.0, 5.0, 6.0], 11),
+                ([0.0; 3], [1.0; 3], 12),
+            ],
+            segment_starts: vec![2.5],
+            ..GpuMesh::default()
+        };
+        let f = |bytes: &[u8], i: usize| {
+            f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
+        };
+        let u = |bytes: &[u8], i: usize| {
+            u32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
+        };
+
+        let vertices = mesh.vertex_bytes();
+        assert_eq!(vertices.len(), 2 * GpuMesh::VERTEX_BYTES);
+        let second = &vertices[GpuMesh::VERTEX_BYTES..];
+        let floats: Vec<f32> = (0..6).map(|i| f(second, i)).collect();
+        assert_eq!(floats, [-1.5, 0.0, 8.0, 1.0, 0.0, 0.0]);
+        assert_eq!(u(second, 6), 9);
+
+        let segments = mesh.segment_bytes();
+        assert_eq!(segments.len(), 2 * GpuMesh::SEGMENT_BYTES);
+        let floats: Vec<f32> = (0..6).map(|i| f(&segments, i)).collect();
+        assert_eq!(floats, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
+        assert_eq!(u(&segments, 6), 11);
+        assert_eq!(f(&segments, 7), 2.5);
+        let second = &segments[GpuMesh::SEGMENT_BYTES..];
+        assert_eq!(u(second, 6), 12);
+        assert_eq!(f(second, 7), 0.0, "no start given");
+
+        assert_eq!(
+            f32_bytes(&[1.0, -2.0]),
+            [1.0f32.to_le_bytes(), (-2.0f32).to_le_bytes()].concat()
+        );
+        assert_eq!(u32_bytes(&[3, 0x0102_0304]), [3, 0, 0, 0, 4, 3, 2, 1]);
+    }
 
     /// Face 0: a 20 × 20 square at z = 0. Face 1: a larger square behind it, at z = −5.
     /// Edges 0..4: the outline of face 0 (bottom, right, top, left).

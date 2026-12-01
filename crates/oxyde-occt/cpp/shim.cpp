@@ -105,6 +105,7 @@
 #include <TColStd_Array1OfInteger.hxx>
 #include <TColStd_Array1OfReal.hxx>
 #include <TColgp_Array1OfPnt.hxx>
+#include <BinTools.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
 #include <TopoDS_Edge.hxx>
@@ -1528,6 +1529,39 @@ OpResultData Session::transform(std::uint64_t shape, rust::Slice<const double> r
 
         out.shape = insert(result);
         return out;
+    });
+}
+
+rust::Vec<std::uint8_t> Session::write_brep(std::uint64_t shape) {
+    return guarded("write BRep", [&] {
+        std::ostringstream stream(std::ios::out | std::ios::binary);
+        // The geometry only: meshes are made again at the precision the display wants.
+        BinTools::Write(get(shape), stream, Standard_False, Standard_False,
+                        BinTools_FormatVersion_CURRENT);
+        if (!stream) {
+            throw std::runtime_error("the shape could not be written");
+        }
+        const std::string bytes = stream.str();
+        rust::Vec<std::uint8_t> out;
+        out.reserve(bytes.size());
+        for (const char b : bytes) {
+            out.push_back(static_cast<std::uint8_t>(b));
+        }
+        return out;
+    });
+}
+
+std::uint64_t Session::read_brep(rust::Slice<const std::uint8_t> bytes) {
+    return guarded("read BRep", [&] {
+        std::istringstream stream(
+            std::string(reinterpret_cast<const char*>(bytes.data()), bytes.size()),
+            std::ios::in | std::ios::binary);
+        TopoDS_Shape shape;
+        BinTools::Read(shape, stream);
+        if (shape.IsNull()) {
+            throw std::runtime_error("the bytes hold no shape");
+        }
+        return insert(shape);
     });
 }
 

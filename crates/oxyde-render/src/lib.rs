@@ -57,7 +57,7 @@ pub use headless::{
 };
 pub use material::{Material, Texture, TextureRef};
 pub use raster::{
-    AO_RADIUS, AO_REACH, Floor, Frame, GpuMesh, Ground, Highlight, Pick, Scene, picks_in_rect,
-    render, render_styled,
+    AO_RADIUS, AO_REACH, Floor, Frame, GpuMesh, Ground, Highlight, Pick, Scene, f32_bytes,
+    picks_in_rect, render, render_styled, u32_bytes,
 };
 pub use style::{DisplayStyle, EdgePass, HIDDEN_DASH, Rgb, Style};

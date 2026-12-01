@@ -2901,4 +2901,106 @@ mod tests {
         assert_eq!(settings.orbit_speed, 2.5);
         assert_ne!(settings, crate::viewport::ViewSettings::default());
     }
+
+    /// Where the time goes from launch to a document on screen, then frame by frame: the
+    /// app made headless, the document named by `OXYDE_PERF_DOCUMENT` given as on the command
+    /// line, frames run until it is open, then idle frames, frames with the pointer moving
+    /// over the viewport, and an orbit drag. A measurement, not a check: run it with
+    /// `OXYDE_PERF_DOCUMENT=path cargo test -p oxyde-app -- --ignored --nocapture perf_frames`.
+    #[test]
+    #[ignore]
+    fn perf_frames() {
+        use std::time::{Duration, Instant};
+        let Some(path) = std::env::var_os("OXYDE_PERF_DOCUMENT") else {
+            eprintln!("OXYDE_PERF_DOCUMENT names no document");
+            return;
+        };
+        // The STEP import cache in the folder `OXYDE_IMPORT_CACHE` names: run twice to see it
+        // filled, then used.
+        if std::env::var_os("OXYDE_IMPORT_CACHE").is_some() {
+            oxyde_occt::import_cache::set_folder(oxyde_occt::import_cache::default_folder());
+        }
+        let launched = Instant::now();
+        let mut app = OxydeApp::blank(Preferences::default(), Some(PathBuf::from(path)));
+        let ctx = egui::Context::default();
+        app.apply_preferences(&ctx);
+        // `OXYDE_PERF_GPU`: the viewport draws on a headless GPU, as in the application, and
+        // each frame waits for the GPU to finish.
+        let gpu = std::env::var_os("OXYDE_PERF_GPU")
+            .and_then(|_| crate::gpu::tests::gpu())
+            .map(|state| {
+                app.wgpu_state = Some(state.clone());
+                app.viewport = app.new_viewport();
+                state.device
+            });
+        let made = launched.elapsed();
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1600.0, 1000.0));
+        let input = |events: Vec<egui::Event>| egui::RawInput {
+            screen_rect: Some(screen),
+            time: Some(launched.elapsed().as_secs_f64()),
+            events,
+            ..Default::default()
+        };
+        // Frames until the splash has run its steps and the document is open.
+        let mut frames = 0;
+        let mut first_frame = None;
+        while frames < 100_000 {
+            let t = Instant::now();
+            let _ = ctx.run(input(Vec::new()), |ctx| app.guarded_frame(ctx));
+            first_frame.get_or_insert(t.elapsed());
+            frames += 1;
+            let loaded = app.asm.is_some() || app.doc.part.body().is_some();
+            if !app.busy() && !app.splash.loading_now() && loaded {
+                break;
+            }
+            if launched.elapsed() > Duration::from_secs(600) {
+                break;
+            }
+        }
+        eprintln!(
+            "launch: app made {made:?}, first frame {:?}, ready after {frames} frames, {:?}",
+            first_frame.unwrap_or_default(),
+            launched.elapsed()
+        );
+        let time = |label: &str, app: &mut OxydeApp, events: &dyn Fn(usize) -> Vec<egui::Event>| {
+            let mut all = Vec::new();
+            for k in 0..30 {
+                let t = Instant::now();
+                let _ = ctx.run(input(events(k)), |ctx| app.guarded_frame(ctx));
+                if let Some(device) = &gpu {
+                    device.poll(eframe::egui_wgpu::wgpu::Maintain::Wait);
+                }
+                all.push(t.elapsed());
+            }
+            all.sort();
+            eprintln!(
+                "{label}: median {:?}, slowest {:?}",
+                all[all.len() / 2],
+                all[all.len() - 1]
+            );
+        };
+        time("idle", &mut app, &|_| Vec::new());
+        let middle = screen.center();
+        time("pointer moving", &mut app, &|k| {
+            vec![egui::Event::PointerMoved(
+                middle + egui::vec2(k as f32 * 7.0 - 100.0, 0.0),
+            )]
+        });
+        time("orbit drag", &mut app, &|k| {
+            let at = middle + egui::vec2(k as f32 * 5.0, 0.0);
+            if k == 0 {
+                vec![
+                    egui::Event::PointerMoved(at),
+                    egui::Event::PointerButton {
+                        pos: at,
+                        button: egui::PointerButton::Middle,
+                        pressed: true,
+                        modifiers: egui::Modifiers::NONE,
+                    },
+                ]
+            } else {
+                vec![egui::Event::PointerMoved(at)]
+            }
+        });
+    }
 }

@@ -107,6 +107,7 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
+    oxyde_occt::import_cache::set_folder(oxyde_occt::import_cache::default_folder());
     let args: Vec<OsString> = args.into_iter().map(Into::into).skip(1).collect();
     let words: Vec<String> = args
         .iter()
