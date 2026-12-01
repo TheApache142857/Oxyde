@@ -11,7 +11,7 @@ use oxyde_model::{
     Appearance, Appearances, AxisRef, BodyId, ChamferShape, CircularPattern, Combine, CombineOp,
     ConfigurationText, ConfigurationsText, CurveRef, DrivenBy, EdgeBlend, EdgeName, EquationText,
     Equations, EquationsText, Extrude, ExtrudeExtent, ExtrudeOp, FaceKey, FaceName, Feature,
-    FeatureId, FeatureKind, FeatureParameter, FileData, GlobalText, Hole, HoleKind, Import,
+    FeatureId, FeatureKind, FeatureParameter, FileData, Form, GlobalText, Hole, HoleKind, Import,
     LinearPattern, Loft, Material, MaterialSource, Mechanical, Mirror, PartDefinition,
     PatternDirection, PlaneRef, PointRef, RefAxis, RefPlane, Revolve, RevolveAxis, Shell, Sketch,
     SketchPlane, StandardAxis, StandardPlane, Sweep, Texture, Thermal, VertexName,
@@ -580,6 +580,12 @@ pub(crate) enum KindDto {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         apply_colors: bool,
     },
+    /// A freeform body: its control cage, points in mm and quadrilaterals counter-clockwise
+    /// seen from outside (format_version 5).
+    Form {
+        points: Vec<[f64; 3]>,
+        faces: Vec<[u32; 4]>,
+    },
     /// Boolean between bodies of the part.
     Combine {
         target: BodyIdDto,
@@ -979,6 +985,11 @@ pub(crate) enum FaceKeyDto {
         feature: u32,
         index: u32,
     },
+    /// The face of a form made from its patch `patch` (format_version 5).
+    Form {
+        feature: u32,
+        patch: u32,
+    },
     Unknown {
         feature: u32,
         index: u32,
@@ -1197,6 +1208,10 @@ fn feature_dto(feature: &Feature) -> FeatureDto {
             file_name: import.file_name.clone(),
             file: import_entry(feature.id()),
             apply_colors: import.apply_colors,
+        },
+        FeatureKind::Form(form) => KindDto::Form {
+            points: form.cage.points.iter().map(|p| [p.x, p.y, p.z]).collect(),
+            faces: form.cage.faces.clone(),
         },
         FeatureKind::Combine(combine) => KindDto::Combine {
             target: body_dto(&combine.target),
@@ -1539,6 +1554,10 @@ pub(crate) fn face_dto(face: &FaceName) -> FaceRefDto {
         FaceKey::Imported { feature, index } => FaceKeyDto::Imported {
             feature: feature.raw(),
             index: *index,
+        },
+        FaceKey::Form { feature, patch } => FaceKeyDto::Form {
+            feature: feature.raw(),
+            patch: *patch,
         },
         FaceKey::Unknown { feature, index } => FaceKeyDto::Unknown {
             feature: feature.raw(),
@@ -1945,6 +1964,15 @@ fn feature_from(dto: FeatureDto, files: &HashMap<String, Vec<u8>>) -> Result<Fea
                 apply_colors,
             })
         }
+        KindDto::Form { points, faces } => FeatureKind::Form(Form {
+            cage: oxyde_geom::form::Cage {
+                points: points
+                    .into_iter()
+                    .map(|[x, y, z]| oxyde_geom::Point3::new(x, y, z))
+                    .collect(),
+                faces,
+            },
+        }),
         KindDto::Combine {
             target,
             tools,
@@ -2150,6 +2178,10 @@ pub(crate) fn face_from(dto: FaceRefDto) -> FaceName {
         FaceKeyDto::Imported { feature, index } => FaceKey::Imported {
             feature: FeatureId::from_raw(feature),
             index,
+        },
+        FaceKeyDto::Form { feature, patch } => FaceKey::Form {
+            feature: FeatureId::from_raw(feature),
+            patch,
         },
         FaceKeyDto::Unknown { feature, index } => FaceKey::Unknown {
             feature: FeatureId::from_raw(feature),

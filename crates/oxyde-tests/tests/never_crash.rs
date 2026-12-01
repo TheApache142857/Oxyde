@@ -80,6 +80,13 @@ impl Kernel for PanickingKernel {
         panic!("solid_from_mesh has a bug")
     }
 
+    fn solid_from_patches(
+        &mut self,
+        _: &[oxyde_geom::form::Patch],
+    ) -> Result<OpResult, NeverError> {
+        panic!("solid_from_patches has a bug")
+    }
+
     fn fillet(&mut self, _: ShapeHandle, _: &[u32], _: f64) -> Result<OpResult, NeverError> {
         panic!("fillet has a bug")
     }

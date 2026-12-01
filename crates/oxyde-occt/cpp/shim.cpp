@@ -52,6 +52,7 @@
 #include <GeomConvert_ApproxCurve.hxx>
 #include <Geom_BSplineCurve.hxx>
 #include <Geom_BezierCurve.hxx>
+#include <Geom_BezierSurface.hxx>
 #include <Geom_Curve.hxx>
 #include <Geom_Hyperbola.hxx>
 #include <Geom_Parabola.hxx>
@@ -105,6 +106,7 @@
 #include <TColStd_Array1OfInteger.hxx>
 #include <TColStd_Array1OfReal.hxx>
 #include <TColgp_Array1OfPnt.hxx>
+#include <TColgp_Array2OfPnt.hxx>
 #include <BinTools.hxx>
 #include <TopoDS.hxx>
 #include <TopoDS_Compound.hxx>
@@ -1527,6 +1529,84 @@ OpResultData Session::transform(std::uint64_t shape, rust::Slice<const double> r
                        SourceKind::InputFace, 0, static_cast<std::uint32_t>(j - 1));
         }
 
+        out.shape = insert(result);
+        return out;
+    });
+}
+
+OpResultData Session::solid_from_patches(rust::Slice<const double> poles) {
+    return guarded("solid from patches", [&] {
+        constexpr std::size_t per_patch = 48;
+        if (poles.empty() || poles.size() % per_patch != 0) {
+            throw std::invalid_argument("a patch has 16 control points of three numbers each");
+        }
+        const std::size_t count = poles.size() / per_patch;
+        if (count > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+            throw std::invalid_argument("too many patches");
+        }
+        for (const double v : poles) {
+            if (!std::isfinite(v)) {
+                throw std::invalid_argument("a control point is not a finite position");
+            }
+        }
+        // The patches share their edges' control points exactly, so the sewing finds every
+        // edge at once; the tolerance only absorbs rounding.
+        BRepBuilderAPI_Sewing sewing(1e-6);
+        std::vector<TopoDS_Face> faces;
+        faces.reserve(count);
+        for (std::size_t p = 0; p < count; ++p) {
+            TColgp_Array2OfPnt grid(1, 4, 1, 4);
+            for (int i = 0; i < 4; ++i) {
+                for (int j = 0; j < 4; ++j) {
+                    const std::size_t at = per_patch * p + 12 * static_cast<std::size_t>(i) +
+                                           3 * static_cast<std::size_t>(j);
+                    grid.SetValue(i + 1, j + 1, gp_Pnt(poles[at], poles[at + 1], poles[at + 2]));
+                }
+            }
+            Handle(Geom_BezierSurface) surface = new Geom_BezierSurface(grid);
+            BRepBuilderAPI_MakeFace make(surface, Precision::Confusion());
+            if (!make.IsDone()) {
+                throw std::runtime_error("a patch of the form makes no face");
+            }
+            faces.push_back(make.Face());
+            sewing.Add(faces.back());
+        }
+        sewing.Perform();
+        const TopoDS_Shape sewn = sewing.SewedShape();
+        TopoDS_Shell shell;
+        int shells = 0;
+        for (TopExp_Explorer it(sewn, TopAbs_SHELL); it.More(); it.Next()) {
+            shell = TopoDS::Shell(it.Current());
+            ++shells;
+        }
+        if (shells != 1) {
+            throw std::runtime_error("the patches of the form do not join into one surface");
+        }
+        if (!BRep_Tool::IsClosed(shell)) {
+            throw std::runtime_error("the patches of the form do not close a volume");
+        }
+        shell.Closed(Standard_True);
+        BRepBuilderAPI_MakeSolid solid(shell);
+        if (!solid.IsDone()) {
+            throw std::runtime_error("the surface of the form makes no solid");
+        }
+        TopoDS_Shape result = solid.Solid();
+        GProp_GProps props;
+        BRepGProp::VolumeProperties(result, props);
+        if (props.Mass() < 0.0) {
+            result.Reverse();
+        }
+        check_valid(result, "the solid made from the form is not valid");
+
+        TopTools_IndexedMapOfShape result_faces;
+        TopExp::MapShapes(result, TopAbs_FACE, result_faces);
+        OpResultData out = empty_result(result_faces);
+        for (std::size_t p = 0; p < count; ++p) {
+            const TopoDS_Face& face = faces[p];
+            const TopoDS_Shape sewn_face = sewing.IsModified(face) ? sewing.Modified(face) : face;
+            add_source(out, result_faces, sewn_face, SourceKind::Patch, 0,
+                       static_cast<std::uint32_t>(p));
+        }
         out.shape = insert(result);
         return out;
     });

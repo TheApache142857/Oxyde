@@ -69,6 +69,7 @@ mod preview;
 mod property_manager;
 mod quantity;
 mod render_ui;
+mod section_mesh;
 mod section_view;
 mod simulation_files;
 mod simulation_studies;

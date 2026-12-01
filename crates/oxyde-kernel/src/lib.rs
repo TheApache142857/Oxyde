@@ -176,6 +176,8 @@ pub enum FaceSource {
     StartCap,
     /// Face at the far end of the extrusion or revolution.
     EndCap,
+    /// Face made from the patch with this index ([`Kernel::solid_from_patches`]).
+    Patch(u32),
 }
 
 /// For each face of an operation's result (same index as its [`Topology::faces`]), every
@@ -632,6 +634,16 @@ pub trait Kernel {
         &mut self,
         points: &[[f64; 3]],
         triangles: &[[u32; 3]],
+    ) -> Result<OpResult, Self::Error>;
+
+    /// A solid from bicubic Bézier patches (a form's surface, `oxyde_geom::form`): a face per
+    /// patch, its 16 control points in mm, `[i][j]` the `i`-th along `u` and the `j`-th along
+    /// `v`, `∂u × ∂v` pointing out. The patches meet edge to edge, each edge of one the edge
+    /// of exactly one other, through the same control points, and close a volume. Face `i`
+    /// of the history is [`FaceSource::Patch`]`(i)`, the patch it was made from.
+    fn solid_from_patches(
+        &mut self,
+        patches: &[oxyde_geom::form::Patch],
     ) -> Result<OpResult, Self::Error>;
 
     /// Rounds the given edges (indices into the shape's [`Topology::edges`]).

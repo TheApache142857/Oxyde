@@ -306,6 +306,13 @@ impl Kernel for AppKernel {
         each!(self, k => k.solid_from_mesh(points, triangles))
     }
 
+    fn solid_from_patches(
+        &mut self,
+        patches: &[oxyde_geom::form::Patch],
+    ) -> Result<OpResult, Self::Error> {
+        each!(self, k => k.solid_from_patches(patches))
+    }
+
     fn fillet(
         &mut self,
         shape: ShapeHandle,

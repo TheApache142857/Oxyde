@@ -91,6 +91,8 @@ pub(crate) fn solve(session: &mut Session) -> Result<oxyde_assembly::Solution> {
 }
 
 pub(crate) fn save_assembly(session: &mut Session, args: &Value) -> Result<ToolOutput> {
+    let findings = crate::review::assembly_findings(session, true)?;
+    let accepted = crate::review::gate(&findings, args)?;
     let doc = session.assembly.as_mut().ok_or("no assembly is open")?;
     let path = match args::opt_str(args, "path")? {
         Some(p) => PathBuf::from(p),
@@ -100,9 +102,12 @@ pub(crate) fn save_assembly(session: &mut Session, args: &Value) -> Result<ToolO
     doc.path = Some(path.clone());
     // The parts its equations changed are saved with it, as the application does.
     let parts = doc.save_changed_parts()?;
-    Ok(ToolOutput::json(
-        &json!({ "saved": path.display().to_string(), "parts_saved": parts }),
-    ))
+    let mut out = json!({ "saved": path.display().to_string(), "parts_saved": parts,
+        "review": crate::review::findings_json(&findings) });
+    if !accepted.is_empty() {
+        out.set("accepted", Value::Array(accepted));
+    }
+    Ok(ToolOutput::json(&out))
 }
 
 pub(crate) fn add_component(session: &mut Session, args: &Value) -> Result<ToolOutput> {
@@ -378,5 +383,7 @@ pub(crate) fn assembly_info(session: &mut Session) -> Result<ToolOutput> {
     if !doc.file.assembly.equations.is_empty() {
         out.set("equations", doc.equations_report());
     }
+    let findings = crate::review::assembly_findings(session, false)?;
+    out.set("review", crate::review::findings_json(&findings));
     Ok(ToolOutput::json(&out))
 }

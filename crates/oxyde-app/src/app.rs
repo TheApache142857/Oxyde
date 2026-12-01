@@ -1518,7 +1518,8 @@ impl OxydeApp {
         let overlays = self.draw_references(ui, &output);
         self.render_over_viewport(ui, &output);
         self.simulation_over_viewport(ui, &output);
-        if let Some(pick) = output.clicked {
+        let probed = self.simulation_probe_click(&output);
+        if let Some(pick) = output.clicked.filter(|_| !probed) {
             let position = output.response.interact_pointer_pos();
             let takes = self.takes();
             let overlay = position.and_then(|p| overlay_at(&overlays, p, pick.is_some(), takes));
