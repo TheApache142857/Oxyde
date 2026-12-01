@@ -24,6 +24,9 @@ oxyde-assembly = { workspace = true }
 oxyde-format = { workspace = true }
 oxyde-render = { workspace = true }
 oxyde-cli = { workspace = true }
+oxyde-generative = { workspace = true }
+oxyde-sim = { workspace = true }
+oxyde-flow = { workspace = true }
 png = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

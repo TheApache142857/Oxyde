@@ -185,7 +185,7 @@ pub fn run(
 
     runner.program(Stage::Background, "blockMesh", &[], false)?;
     runner.program(Stage::Features, "surfaceFeatureExtract", &[], false)?;
-    runner.program(Stage::Snapping, "snappyHexMesh", &["-overwrite"], false)?;
+    runner.snap()?;
     if case.internal {
         check_closed(&case.dir)?;
     }
@@ -244,7 +244,7 @@ fn run_cooling(
     };
     runner.program(Stage::Background, "blockMesh", &[], false)?;
     runner.program(Stage::Features, "surfaceFeatureExtract", &[], false)?;
-    runner.program(Stage::Snapping, "snappyHexMesh", &["-overwrite"], false)?;
+    runner.snap()?;
     runner.program(Stage::Regions, "topoSet", &[], false)?;
     let split = crate::cooling::split_arguments(case);
     let split: Vec<&str> = split.iter().map(String::as_str).collect();
@@ -303,6 +303,25 @@ struct Runner<'a> {
 }
 
 impl Runner<'_> {
+    /// `snappyHexMesh`, and once more without its snapping to sharp edges when that step is
+    /// what failed: OpenCFD's Windows build ends it with "new cannot satisfy memory request"
+    /// on some models (a finned heatsink between two blocks, half a million cells, memory to
+    /// spare), whichever way the edges are found. The mesh then follows the faces and
+    /// rounds the edges off by a cell, which a flow or a cooling study can live with; no
+    /// mesh at all it cannot. [`edges_not_snapped`] tells afterwards.
+    fn snap(&mut self) -> Result<LogState, RunError> {
+        match self.program(Stage::Snapping, "snappyHexMesh", &["-overwrite"], false) {
+            Err(RunError::Failed { message, .. })
+                if message.contains(SNAP_FAILURE) && without_edge_snapping(&self.case.dir)? =>
+            {
+                // The failed run left its refined cells in place of the background's.
+                self.program(Stage::Background, "blockMesh", &[], false)?;
+                self.program(Stage::Snapping, "snappyHexMesh", &["-overwrite"], false)
+            }
+            other => other,
+        }
+    }
+
     /// Runs one program to its end, following its log.
     fn program(
         &mut self,
@@ -600,6 +619,36 @@ fn copy_file(from: &Path, to: &Path) -> Result<(), RunError> {
         })
 }
 
+/// What `snappyHexMesh` says when its edge snapping gives up (see [`Runner::snap`]).
+const SNAP_FAILURE: &str = "new cannot satisfy memory request";
+
+/// The setting of `snappyHexMeshDict` that snaps the mesh to sharp edges, as the case
+/// writers write it, and the same turned off.
+const EDGE_SNAPPING: (&str, &str) = ("nFeatureSnapIter 10;", "nFeatureSnapIter 0;");
+
+/// Turns the edge snapping of the case in `dir` off; false when it was not on (so a second
+/// failure is not tried a third time).
+fn without_edge_snapping(dir: &Path) -> Result<bool, RunError> {
+    let path = dir.join("system/snappyHexMeshDict");
+    let io_err = |error| RunError::Io {
+        path: path.clone(),
+        error,
+    };
+    let dict = fs::read_to_string(&path).map_err(io_err)?;
+    if !dict.contains(EDGE_SNAPPING.0) {
+        return Ok(false);
+    }
+    fs::write(&path, dict.replace(EDGE_SNAPPING.0, EDGE_SNAPPING.1)).map_err(io_err)?;
+    Ok(true)
+}
+
+/// Whether the case in `dir` was meshed without snapping to sharp edges, after the
+/// snapping failed: its edges are rounded off by about a cell.
+pub fn edges_not_snapped(dir: &Path) -> bool {
+    fs::read_to_string(dir.join("system/snappyHexMeshDict"))
+        .is_ok_and(|dict| dict.contains(EDGE_SNAPPING.1))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -685,5 +734,24 @@ mod tests {
         assert!(text.contains("stopAt          writeNow;"));
         assert!(text.contains("endTime         10;"));
         let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn edge_snapping_is_turned_off_once() {
+        let dir = std::env::temp_dir().join(format!("oxyde-flow-snap-{}", std::process::id()));
+        fs::create_dir_all(dir.join("system")).unwrap();
+        let dict = dir.join("system/snappyHexMeshDict");
+        fs::write(&dict, "snapControls\n{\n    nFeatureSnapIter 10;\n}\n").unwrap();
+        assert!(!edges_not_snapped(&dir));
+        assert!(without_edge_snapping(&dir).unwrap());
+        assert!(
+            fs::read_to_string(&dict)
+                .unwrap()
+                .contains("nFeatureSnapIter 0;")
+        );
+        assert!(edges_not_snapped(&dir));
+        // Already off: nothing left to try.
+        assert!(!without_edge_snapping(&dir).unwrap());
+        let _ = fs::remove_dir_all(&dir);
     }
 }

@@ -181,9 +181,14 @@ the same object the tests in `crates/oxyde-tests/tests/cli.rs` read back.
 `oxyde-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server: through it an
 AI assistant builds parts feature by feature (fully defined sketches with SolidWorks-style
 dimensions, extrusions, revolves, fillets, shells, patterns, mirrors, holes, lofts, sweeps,
-equations, freeform forms shaped by their cage), assembles them with mates, and checks its work with sections, probes, renders and a
-comparison against a reference part or STEP file. Its files are ordinary `.oxyprt` and `.oxyasm`
-files, to open and edit in the application. To use it from Claude Code, build it and register it,
+equations, freeform forms shaped by their cage), assembles them with mates, and checks its work
+with sections, probes, renders and a comparison against a reference part or STEP file.
+`thermal_study` runs a steady-state thermal study of the part or the assembly with the Simulation
+tab's engine and reports the temperatures of every body and the heat each load carries;
+`cooling_study` runs a Cooling study through OpenFOAM (air flowing round the model, or rising from
+it, while the bodies conduct) and reports the temperatures and the film coefficient the flow gives
+each set of faces; both can save the study for the tab to open. Its files are ordinary `.oxyprt`
+and `.oxyasm` files, to open and edit in the application. To use it from Claude Code, build it and register it,
 with the OpenCASCADE DLLs on `PATH` as for the tests:
 
 ```sh
