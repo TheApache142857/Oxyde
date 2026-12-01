@@ -151,8 +151,21 @@ pub fn list() -> Vec<Value> {
         ),
         tool(
             "save_part",
-            "Saves the part (to its path, or to a new one).",
-            json!({ "path": string("Where to save (.oxyprt); default the part's own path.") }),
+            "Saves the part (to its path, or to a new one), after the review (see review): an \
+            error it finds stops the save until it is fixed or accepted with a reason.",
+            json!({ "path": string("Where to save (.oxyprt); default the part's own path."),
+                "accept": any("Errors the review finds stop the save: {\"rule\": \"why it is right as it is\"} lets one through.") }),
+            &[],
+        ),
+        tool(
+            "review",
+            "What a careful CAD user would point out before handing the model on. A part: one \
+            solid, no failed feature, on the origin, its first sketch on a standard plane, every \
+            sketch fully defined, modelled rather than imported. An assembly: one component fixed \
+            at the origin, every other held by mates, every mate met, no part in another. Errors \
+            stop save_part and save_assembly; warnings are worth fixing too.",
+            json!({ "target": json!({ "type": "string", "enum": ["part", "assembly"],
+                "description": "Default the assembly when one is open, else the part." }) }),
             &[],
         ),
         tool(
@@ -319,13 +332,15 @@ pub fn list() -> Vec<Value> {
         tool(
             "add_feature",
             "Adds a feature written as an entry of model.json (docs/FORMAT.md section 3); \
-            id and name are given by the part.",
+            id and name are given by the part. For what the modelling tools cannot say: use \
+            sketch, extrude and the others first, which dimension what they make.",
             json!({ "feature": any("The feature's JSON."), "name": string("") }),
             &["feature"],
         ),
         tool(
             "import_step",
-            "Imports the solids of a STEP file into the part (File › Import STEP); the file is kept in the part.",
+            "Imports the solids of a STEP file into the part (File › Import STEP); the file is kept in the part. \
+            Only to build on that file: imported geometry has no dimensions to edit, and the review says so.",
             json!({ "path": string("The .step or .stp file."), "name": string("") }),
             &["path"],
         ),
@@ -512,13 +527,16 @@ pub fn list() -> Vec<Value> {
         ),
         tool(
             "save_assembly",
-            "Saves the assembly.",
-            json!({ "path": string("Default its own path.") }),
+            "Saves the assembly after the review (see review, interference included): an error it \
+            finds stops the save until it is fixed or accepted with a reason.",
+            json!({ "path": string("Default its own path."), "accept": any("Errors the review finds stop the save: {\"rule\": \"why it is right as it is\"} lets one through.") }),
             &[],
         ),
         tool(
             "add_component",
-            "Inserts a part or a sub-assembly at a position and rotation.",
+            "Inserts a part or a sub-assembly at a position and rotation. Fix the first one, the \
+            base part, at the origin; put the others near where they go, then hold them there \
+            with mates (add_mate), not by fixing them.",
             json!({ "file": string("The .oxyprt or .oxyasm (absolute, or relative to the assembly's folder)."),
                 "position": any("[x, y, z] of its origin."), "rotation": any("3x3 matrix or {\"axis\", \"angle\"} steps."),
                 "fixed": boolean(""), "name": string("Instance name (default file<n>)."),
@@ -528,7 +546,8 @@ pub fn list() -> Vec<Value> {
         ),
         tool(
             "place_component",
-            "Moves a component, or fixes or floats it.",
+            "Moves a component, or fixes or floats it. Moving one is for bringing it near before \
+            mating it: a component held by no mate is an error in the review.",
             json!({ "component": any("Name or id."), "position": any("[x,y,z]"), "rotation": any(""), "fixed": boolean(""),
                 "hidden": boolean(""), "color": any("[r, g, b], or null to clear."), "transparency": number("") }),
             &["component"],
@@ -553,7 +572,8 @@ pub fn list() -> Vec<Value> {
         ),
         tool(
             "assembly_info",
-            "Components (placement, fixed, file), mates and their status, and the volume.",
+            "Components (placement, fixed, file), mates and their status, the volume, what can \
+            still move, and the review's findings (but interference, which review checks).",
             json!({}),
             &[],
         ),
@@ -616,11 +636,17 @@ fn dispatch(session: &mut Session, name: &str, args: &Value) -> Result<ToolOutpu
         }
         "save_part" => {
             let path = args::opt_str(args, "path")?.map(PathBuf::from);
+            let findings = crate::review::part_findings(session)?;
+            let accepted = crate::review::gate(&findings, args)?;
             let saved = session.save_part(path)?;
-            Ok(ToolOutput::json(
-                &json!({ "saved": saved.display().to_string() }),
-            ))
+            let mut out = json!({ "saved": saved.display().to_string(),
+                "review": crate::review::findings_json(&findings) });
+            if !accepted.is_empty() {
+                out.set("accepted", Value::Array(accepted));
+            }
+            Ok(ToolOutput::json(&out))
         }
+        "review" => crate::review::review(session, args),
         "part_info" => part_info(session, args),
         "undo" => {
             session.undo()?;
@@ -806,6 +832,12 @@ fn part_info(session: &mut Session, args: &Value) -> Result<ToolOutput> {
         })
         .collect();
     let mut out = json!({ "features": timeline, "body": body_summary(&session.kernel, part) });
+    if !reference {
+        out.set(
+            "review",
+            crate::review::findings_json(&crate::review::part_findings(session)?),
+        );
+    }
     // What assemblies drive in the part (SolidWorks' external references).
     if !part.driven_by().is_empty() {
         out.set(
