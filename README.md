@@ -199,6 +199,12 @@ A new build reaches the next session that starts the server.
 `oxyde-mcp --tools` prints its tools and their arguments, and `oxyde-mcp --batch calls.jsonl`
 runs tool calls from a file (one `{"tool": ..., "arguments": {...}}` per line) without a client.
 
+The server holds an assistant to models a person can use: its `review` tool says what a
+careful CAD user would point out (a part off the origin, a sketch that can still move, imported
+geometry instead of features, a component placed by hand instead of mated, parts inside one
+another), and `save_part` and `save_assembly` refuse to save past an error unless the assistant
+accepts it with a reason.
+
 In the application, the *MCP* button (after the command tabs) opens the assistant panel: it
 starts a coding agent that speaks the [Agent Client Protocol](https://agentclientprotocol.com),
 signed in with your own account, and lets it model on the document open in the window. Install

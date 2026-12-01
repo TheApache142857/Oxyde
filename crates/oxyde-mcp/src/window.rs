@@ -47,8 +47,10 @@ of SolidWorks. Model as a person would: sketches on the Front, Top or Right plan
 face) described by shapes that come out fully dimensioned, then features (extrude, revolve, \
 fillet, chamfer, shell, patterns, mirror, hole). Units are millimetres and degrees; the world is \
 Y up and the Front plane is XY. Faces and edges are picked with selectors and kept by \
-persistent name. Start with part_info or assembly_info to see what is there. Do not save: the \
-user does.";
+persistent name. Start with part_info or assembly_info to see what is there. Make models a \
+person can use: parts centred on the origin, first sketch on a standard plane, sketches fully \
+defined; assemblies with the base part fixed and every other part held by mates, none inside \
+another. Call review when you are done and fix what it finds. Do not save: the user does.";
 
 /// The document of a window, lent to the session for one message.
 pub enum WindowDocument {
