@@ -54,6 +54,7 @@ mod assembling;
 mod assembly;
 mod assembly_equations;
 mod font;
+mod forming;
 mod geometry;
 mod inspect;
 mod looking;

@@ -180,7 +180,7 @@ the same object the tests in `crates/oxyde-tests/tests/cli.rs` read back.
 `oxyde-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server: through it an
 AI assistant builds parts feature by feature (fully defined sketches with SolidWorks-style
 dimensions, extrusions, revolves, fillets, shells, patterns, mirrors, holes, lofts, sweeps,
-equations), assembles them with mates, and checks its work with sections, probes, renders and a
+equations, freeform forms shaped by their cage), assembles them with mates, and checks its work with sections, probes, renders and a
 comparison against a reference part or STEP file. Its files are ordinary `.oxyprt` and `.oxyasm`
 files, to open and edit in the application. To use it from Claude Code, build it and register it,
 with the OpenCASCADE DLLs on `PATH` as for the tests:
